@@ -3,8 +3,8 @@ use axum::extract::{RawQuery, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use bytes::{Buf, Bytes, BytesMut};
-use std::collections::VecDeque;
 use futures::{SinkExt, StreamExt};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -375,7 +375,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
     });
 
     // ── PTY main: owns PtySession, coalesces output, handles cmds + pings ────
-    let mut pty_main = tokio::spawn(pty_main_loop(session, Input::new(cmd_rx, resize_rx), out_tx.clone(), ping_interval));
+    let mut pty_main =
+        tokio::spawn(pty_main_loop(session, Input::new(cmd_rx, resize_rx), out_tx.clone(), ping_interval));
 
     // ── WS reader: minimal work — parse frames, forward input and sizes ──────
     let mut ws_reader = tokio::spawn(async move {
