@@ -151,15 +151,14 @@ struct Input {
     /// The latest terminal size (cols, rows). A watch channel keeps only the
     /// newest value, so a resize is never dropped while input is backed up.
     resize_rx: watch::Receiver<(u16, u16)>,
-    /// Frames not yet fully written, oldest first, and their total size.
+    /// Frames not yet fully written, oldest first.
     frames: VecDeque<Bytes>,
-    bytes: usize,
     echo: EchoAck,
 }
 
 impl Input {
     fn new(cmd_rx: mpsc::Receiver<Bytes>, resize_rx: watch::Receiver<(u16, u16)>) -> Self {
-        Self { cmd_rx, resize_rx, frames: VecDeque::new(), bytes: 0, echo: EchoAck::default() }
+        Self { cmd_rx, resize_rx, frames: VecDeque::new(), echo: EchoAck::default() }
     }
 
     /// Wait for the next input event and handle it: queue a frame, write
@@ -178,7 +177,6 @@ impl Input {
             res = session.write_some(self.frames.front().map_or(&[][..], |f| &f[..])), if !self.frames.is_empty() => {
                 match res {
                     Ok(n) => {
-                        self.bytes -= n;
                         let front = self.frames.front_mut().expect("guarded by !is_empty");
                         front.advance(n);
                         if front.is_empty() {
@@ -213,9 +211,7 @@ impl Input {
             for _ in self.frames.drain(..) {
                 self.echo.on_input();
             }
-            self.bytes = 0;
         }
-        self.bytes += frame.len();
         self.frames.push_back(frame);
     }
 }
@@ -515,14 +511,14 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
                     let hidden = session.hides_input();
                     if hidden != input.echo.hidden {
                         let msg = input.echo.frame(hidden);
-                        if send_status(msg, &out_tx, &session, &mut input).await { break; }
+                        if send(msg, &out_tx, &session, &mut input).await { break; }
                     }
 
                     // A finished output burst is the cheapest signal that a
                     // command completed and the prompt was redrawn — the moment
                     // the shell's cwd can have changed.
                     if let Some(msg) = cwd_frame(&session, &mut last_cwd) {
-                        if send_status(msg, &out_tx, &session, &mut input).await { break; }
+                        if send(msg, &out_tx, &session, &mut input).await { break; }
                     }
                 }
             },
@@ -531,13 +527,13 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
             _ = time::sleep_until(ack_due.unwrap_or_else(time::Instant::now)), if ack_due.is_some() => {
                 input.echo.ack_due();
                 let msg = input.echo.frame(session.hides_input());
-                if send_status(msg, &out_tx, &session, &mut input).await { break; }
+                if send(msg, &out_tx, &session, &mut input).await { break; }
             },
 
             // ── Input backed up: the browser still hears from the server ────
             _ = busy_ticker.tick(), if backed_up => {
                 let msg = input.echo.frame(session.hides_input());
-                if send_status(msg, &out_tx, &session, &mut input).await { break; }
+                if send(msg, &out_tx, &session, &mut input).await { break; }
             },
 
             // ── Keepalive ping (merged here — avoids a 4th task + ~64 KiB stack)
@@ -560,12 +556,7 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
 /// `Vec` allocation for the next coalesce window, avoiding a fresh 16 KiB
 /// allocation on every flush.
 ///
-/// While the outbound queue is full (client slower than the shell), keystrokes
-/// keep being applied so Ctrl+C reaches the shell without waiting for the
-/// backlog to drain.
-///
-/// Returns `true` if the session should stop (outbound channel closed, client
-/// gone, or PTY write failed).
+/// Returns `true` if the session should stop (see `send`).
 async fn flush_coalesce(
     coalesce: &mut BytesMut,
     tx: &mpsc::Sender<Message>,
@@ -575,36 +566,25 @@ async fn flush_coalesce(
     if coalesce.len() <= 1 {
         return false;
     }
-    let Some(permit) = reserve(tx, session, input).await else { return true };
     let payload = coalesce.split().freeze();
     coalesce.reserve(MAX_COALESCE_SIZE + 1);
     coalesce.extend_from_slice(&[MSG_OUTPUT]);
-    permit.send(Message::Binary(payload));
-    false
+    send(Message::Binary(payload), tx, session, input).await
 }
 
-/// Send a small status frame (echo ack, cwd) the way output is flushed: while
-/// the outbound queue is full, keystrokes are still applied. Returns `true` if
-/// the session should stop.
-async fn send_status(msg: Message, tx: &mpsc::Sender<Message>, session: &PtySession, input: &mut Input) -> bool {
-    let Some(permit) = reserve(tx, session, input).await else { return true };
-    permit.send(msg);
-    false
-}
-
-/// Wait for room in the outbound queue while still serving input, so Ctrl+C
-/// reaches the shell without waiting for the client to drain the backlog.
-/// `None` if the session should stop.
-async fn reserve<'a>(
-    tx: &'a mpsc::Sender<Message>,
-    session: &PtySession,
-    input: &mut Input,
-) -> Option<mpsc::Permit<'a, Message>> {
+/// Queue a frame for the client. While the outbound queue is full (client
+/// slower than the shell), input keeps being served so Ctrl+C reaches the
+/// shell without waiting for the backlog to drain. Returns `true` if the
+/// session should stop (client gone, or PTY write failed).
+async fn send(msg: Message, tx: &mpsc::Sender<Message>, session: &PtySession, input: &mut Input) -> bool {
     loop {
         tokio::select! {
             biased;
-            go = input.serve(session) => if !go { return None },
-            permit = tx.reserve() => return permit.ok(),
+            go = input.serve(session) => if !go { return true },
+            permit = tx.reserve() => return match permit {
+                Ok(permit) => { permit.send(msg); false }
+                Err(_) => true,
+            },
         }
     }
 }
@@ -761,9 +741,9 @@ mod tests {
         out_tx.try_send(Message::Ping(Bytes::new())).unwrap(); // the client isn't reading
         cmd_tx.send(Bytes::from_static(b"\x03")).await.unwrap();
         let msg = Message::Binary(Bytes::from_static(&[MSG_CWD, b'/']));
-        let sent = send_status(msg, &out_tx, &session, &mut input);
+        let sent = send(msg, &out_tx, &session, &mut input);
         assert!(time::timeout(Duration::from_millis(300), sent).await.is_err(), "queue is still full");
-        assert_eq!((input.echo.received, input.bytes), (1, 0), "Ctrl+C was written to the shell meanwhile");
+        assert_eq!((input.echo.received, input.frames.len()), (1, 0), "Ctrl+C was written to the shell meanwhile");
     }
 
     /// While a program doesn't read its input, the browser still hears from
@@ -818,7 +798,7 @@ mod tests {
         input.queue(Bytes::from_static(b"ab"));
         input.queue(Bytes::from_static(b"\x03"));
         assert_eq!(input.frames, [Bytes::from_static(b"\x03")]);
-        assert_eq!((input.bytes, input.echo.received), (1, 2));
+        assert_eq!(input.echo.received, 2);
     }
 
     fn test_input() -> (mpsc::Sender<Bytes>, Input) {
