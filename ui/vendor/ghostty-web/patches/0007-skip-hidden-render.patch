@@ -1,0 +1,70 @@
+diff --git a/lib/terminal.ts b/lib/terminal.ts
+index a0c9779..77a24f2 100644
+--- a/lib/terminal.ts
++++ b/lib/terminal.ts
+@@ -143,6 +143,15 @@ export class Terminal extends TerminalCore {
+   // Synchronized output (DEC mode 2026): timestamp when sync began; renders
+   // are deferred while active but force-flush after SYNC_OUTPUT_TIMEOUT_MS.
+   private syncOutputStartTime: number | undefined = undefined;
++  /**
++   * hterm: true while the terminal's element is hidden (a display:none tab).
++   * Output is still parsed, so replies and state stay current, but it is not
++   * drawn: a busy background tab would otherwise take frame time from the
++   * one being typed in. Showing it again draws everything once.
++   */
++  private hidden = false;
++  private fullRenderPending = false;
++  private visibilityObserver?: IntersectionObserver;
+   private static readonly SYNC_OUTPUT_TIMEOUT_MS = 500;
+ 
+   // Theme state for partial merge support
+@@ -340,6 +349,19 @@ export class Terminal extends TerminalCore {
+     this.element = parent;
+     this.isOpen = true;
+ 
++    if (typeof IntersectionObserver !== 'undefined') {
++      this.visibilityObserver = new IntersectionObserver((entries) => {
++        const hidden = !entries[entries.length - 1].isIntersecting;
++        if (hidden === this.hidden) return;
++        this.hidden = hidden;
++        if (!hidden) {
++          this.fullRenderPending = true;
++          this.requestRender();
++        }
++      });
++      this.visibilityObserver.observe(parent);
++    }
++
+     try {
+       // NOTE: wasmTerm is created in constructor (headless-compatible design)
+ 
+@@ -984,7 +1006,7 @@ export class Terminal extends TerminalCore {
+ 
+   private renderTick = (): void => {
+     this.animationFrameId = undefined;
+-    if (this.isDisposed || !this.isOpen) return;
++    if (this.isDisposed || !this.isOpen || this.hidden) return;
+ 
+     // Defer render while synchronized output (DEC mode 2026) is active.
+     // Force-flush after SYNC_OUTPUT_TIMEOUT_MS to guard against apps that
+@@ -999,7 +1021,9 @@ export class Terminal extends TerminalCore {
+     }
+     this.syncOutputStartTime = undefined;
+ 
+-    this.renderer!.render(this.wasmTerm!, false, this.viewportY, this, this.scrollbarOpacity);
++    const forceAll = this.fullRenderPending;
++    this.fullRenderPending = false;
++    this.renderer!.render(this.wasmTerm!, forceAll, this.viewportY, this, this.scrollbarOpacity);
+     this.renderEmitter.fire({ start: 0, end: this.rows - 1 });
+ 
+     const cursor = this.wasmTerm!.getCursor();
+@@ -1114,6 +1138,9 @@ export class Terminal extends TerminalCore {
+       this.linkDetector = undefined;
+     }
+ 
++    this.visibilityObserver?.disconnect();
++    this.visibilityObserver = undefined;
++
+     // NOTE: wasmTerm is freed by super.dispose(), not here
+     this.element = undefined;
+     this.textarea = undefined;

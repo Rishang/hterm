@@ -1,9 +1,9 @@
 <script>
   import LspSettings from "./LspSettings.svelte";
-  import { LOCAL_ECHO_MODES } from "./localEcho.js";
+  import { DEFAULT_LOCAL_ECHO, LOCAL_ECHO_MODES } from "./localEcho.js";
 
   /** @type {{ servers?: Record<string, string>, onchange?: (language: string, server: string) => void, autosave?: { enabled: boolean, delay: number }, onautosavechange?: (settings: { enabled: boolean, delay: number }) => void, explorer?: { autoCd: boolean }, onexplorerchange?: (settings: { autoCd: boolean }) => void, terminal?: { localEcho: import("./localEcho.js").LocalEchoMode }, onterminalchange?: (settings: { localEcho: import("./localEcho.js").LocalEchoMode }) => void }} */
-  let { servers = {}, onchange, autosave = { enabled: true, delay: 1000 }, onautosavechange, explorer = { autoCd: true }, onexplorerchange, terminal = { localEcho: "off" }, onterminalchange } = $props();
+  let { servers = {}, onchange, autosave = { enabled: true, delay: 1000 }, onautosavechange, explorer = { autoCd: true }, onexplorerchange, terminal = { localEcho: DEFAULT_LOCAL_ECHO }, onterminalchange } = $props();
   let open = $state(false);
   let section = $state("lsp");
   /** @type {HTMLElement|undefined} */

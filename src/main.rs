@@ -434,6 +434,7 @@ async fn serve_tcp(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch
         }
     };
     std_listener.set_nonblocking(true).unwrap();
+    limit_unsent(&std_listener);
 
     // ── Load TLS cert/key while we still have file-system access ─────────────
     // (must happen before privilege drop in case certs are root-readable only)
@@ -487,6 +488,39 @@ async fn serve_tcp(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch
     }
 
     tracing::info!("Server stopped");
+}
+
+/// Unsent bytes a connection may queue in the kernel. Without a limit the
+/// send buffer autotunes to megabytes on a fast-but-far link, and that queue
+/// sits ahead of keystroke echoes and Ctrl+C no matter how small hterm's own
+/// outbound queue is (`WS_OUT_CAP`). Past this the socket stops taking writes,
+/// so a slow client backpressures the shell instead. 32 KiB keeps two output
+/// frames ready for when ACKs arrive, enough to keep the link full.
+const TCP_UNSENT_LIMIT: i32 = 32 * 1024;
+
+/// Sets `TCP_NOTSENT_LOWAT` on the listener; Linux copies it to every accepted
+/// connection. Elsewhere this is a no-op. Behind a reverse proxy the queue
+/// that matters is the proxy's, so this only helps direct connections.
+fn limit_unsent(listener: &std::net::TcpListener) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use nix::libc;
+        use std::os::fd::AsRawFd;
+        let ret = unsafe {
+            libc::setsockopt(
+                listener.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NOTSENT_LOWAT,
+                &TCP_UNSENT_LIMIT as *const i32 as *const libc::c_void,
+                std::mem::size_of::<i32>() as libc::socklen_t,
+            )
+        };
+        if ret != 0 {
+            tracing::warn!("TCP_NOTSENT_LOWAT not set: {}", std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = listener;
 }
 
 // ── Route handlers ────────────────────────────────────────────────────────────
@@ -707,4 +741,29 @@ fn base64_encode(input: &str) -> String {
         out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn accepted_connections_inherit_the_unsent_limit() {
+        use nix::libc;
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        super::limit_unsent(&listener);
+        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let (mut value, mut len) = (0i32, std::mem::size_of::<i32>() as libc::socklen_t);
+        let ret = unsafe {
+            libc::getsockopt(
+                conn.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NOTSENT_LOWAT,
+                &mut value as *mut i32 as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        assert_eq!((ret, value), (0, super::TCP_UNSENT_LIMIT));
+    }
 }

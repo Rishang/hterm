@@ -7,7 +7,7 @@
   import CommandPalette from "./CommandPalette.svelte";
   import GlobalSearch from "./GlobalSearch.svelte";
   import { fileIcon, isImage } from "./fileIcon.js";
-  import { localEchoMode } from "./localEcho.js";
+  import { DEFAULT_LOCAL_ECHO, localEchoMode } from "./localEcho.js";
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
   const LSP_SETTINGS_KEY = "hterm.lspServers";
@@ -197,7 +197,7 @@
   /** On by default; a stored preference overrides it in `onMount`. */
   let explorer = $state({ autoCd: true });
   /** @type {{ localEcho: import("./localEcho.js").LocalEchoMode }} */
-  let terminal = $state({ localEcho: "off" });
+  let terminal = $state({ localEcho: DEFAULT_LOCAL_ECHO });
   /** Working directory last reported by each terminal tab, keyed by tab id. */
   let termCwds = $state({});
 

@@ -2,11 +2,12 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{RawQuery, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
+use std::collections::VecDeque;
 use futures::{SinkExt, StreamExt};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time;
 
 use crate::config::AppConfig;
@@ -46,6 +47,11 @@ const ECHO_WAIT: Duration = Duration::from_millis(50);
 /// Inbound command channel depth. Keep this large enough that short paste/input
 /// bursts do not block the WebSocket reader while PTY output is busy.
 const PTY_CMD_CAP: usize = 64;
+
+/// While input waits on a shell that isn't reading, the echo acknowledgement
+/// is repeated this often. It acknowledges nothing new, but tells the browser
+/// the link is alive: its stall check fires after 2 s without any frame.
+const BUSY_ACK_INTERVAL: Duration = Duration::from_secs(1);
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -131,12 +137,87 @@ impl EchoAck {
     }
 }
 
-/// Commands forwarded from the WebSocket reader task to the PTY owner task.
-enum PtyCmd {
-    /// Keystroke data — a zero-copy slice of the incoming binary frame.
-    Input(Bytes),
-    /// Terminal resize: (cols, rows).
-    Resize(u16, u16),
+/// Input from the browser on its way to the shell, owned by the PTY task.
+///
+/// Frames are queued and written as the shell reads them, never awaited whole:
+/// a program that echoes input (`cat`) stops reading while its output backs
+/// up, so a blocking write that stops PTY reads hangs the session on a paste.
+/// Frames are always taken, so a Ctrl+C typed behind a stuck paste is seen;
+/// the queue is not capped because whoever can type here can already run
+/// anything in the shell (read-only clients' input never gets this far).
+struct Input {
+    /// Input frames, each a zero-copy slice of its WebSocket message.
+    cmd_rx: mpsc::Receiver<Bytes>,
+    /// The latest terminal size (cols, rows). A watch channel keeps only the
+    /// newest value, so a resize is never dropped while input is backed up.
+    resize_rx: watch::Receiver<(u16, u16)>,
+    /// Frames not yet fully written, oldest first, and their total size.
+    frames: VecDeque<Bytes>,
+    bytes: usize,
+    echo: EchoAck,
+}
+
+impl Input {
+    fn new(cmd_rx: mpsc::Receiver<Bytes>, resize_rx: watch::Receiver<(u16, u16)>) -> Self {
+        Self { cmd_rx, resize_rx, frames: VecDeque::new(), bytes: 0, echo: EchoAck::default() }
+    }
+
+    /// Wait for the next input event and handle it: queue a frame, write
+    /// queued input as the shell takes it, or apply a resize. Cancel safe, so
+    /// it can race PTY reads. Returns `false` once the session should stop.
+    async fn serve(&mut self, session: &PtySession) -> bool {
+        tokio::select! {
+            biased;
+            frame = self.cmd_rx.recv() => match frame {
+                Some(frame) => {
+                    self.queue(frame);
+                    true
+                }
+                None => false, // ws_reader exited
+            },
+            res = session.write_some(self.frames.front().map_or(&[][..], |f| &f[..])), if !self.frames.is_empty() => {
+                match res {
+                    Ok(n) => {
+                        self.bytes -= n;
+                        let front = self.frames.front_mut().expect("guarded by !is_empty");
+                        front.advance(n);
+                        if front.is_empty() {
+                            self.frames.pop_front();
+                            self.echo.on_input(); // counted once the shell has all of it
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        tracing::error!("PTY write error: {}", e);
+                        false
+                    }
+                }
+            },
+            Ok(()) = self.resize_rx.changed() => {
+                let (cols, rows) = *self.resize_rx.borrow_and_update();
+                if let Err(e) = session.resize(rows, cols) {
+                    // Non-fatal: the terminal just won't reflow until the next resize.
+                    tracing::warn!("PTY resize error: {}", e);
+                }
+                true
+            },
+        }
+    }
+
+    fn queue(&mut self, frame: Bytes) {
+        // A lone Ctrl+C drops input still queued here, as the terminal driver
+        // flushes unread input when it interrupts: otherwise it would wait
+        // behind the rest of a paste. Dropped frames still count as answered,
+        // since the browser numbers every frame it sent.
+        if frame[..] == [0x03] {
+            for _ in self.frames.drain(..) {
+                self.echo.on_input();
+            }
+            self.bytes = 0;
+        }
+        self.bytes += frame.len();
+        self.frames.push_back(frame);
+    }
 }
 
 // ── WebSocket upgrade handler ─────────────────────────────────────────────────
@@ -249,7 +330,7 @@ impl Drop for ClientSlot {
 /// ### Task topology (3 tasks, no `Arc<PtySession>`)
 ///
 /// ```text
-/// ws_reader ──[PtyCmd]──► pty_main ──[Message]──► writer ──► ws_sink
+/// ws_reader ──[Bytes, size]──► pty_main ──[Message]──► writer ──► ws_sink
 /// lightweight              owns PTY               owns sink
 ///                          pings merged here
 /// ```
@@ -282,8 +363,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
 
     // Outbound channel: pty_main → writer → ws_sink
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(WS_OUT_CAP);
-    // Inbound command channel: ws_reader → pty_main
-    let (cmd_tx, cmd_rx) = mpsc::channel::<PtyCmd>(PTY_CMD_CAP);
+    // Inbound: input frames and the latest terminal size, ws_reader → pty_main
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Bytes>(PTY_CMD_CAP);
+    let (resize_tx, resize_rx) = watch::channel((0u16, 0u16));
 
     // ── Writer: owns ws_sink exclusively — zero lock contention ──────────────
     let writer = tokio::spawn(async move {
@@ -297,16 +379,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
     });
 
     // ── PTY main: owns PtySession, coalesces output, handles cmds + pings ────
-    let mut pty_main = tokio::spawn(pty_main_loop(session, cmd_rx, out_tx.clone(), ping_interval));
+    let mut pty_main = tokio::spawn(pty_main_loop(session, Input::new(cmd_rx, resize_rx), out_tx.clone(), ping_interval));
 
-    // ── WS reader: minimal work — parse frames, forward PtyCmd ───────────────
+    // ── WS reader: minimal work — parse frames, forward input and sizes ──────
     let mut ws_reader = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_stream.next().await {
             match msg {
                 Message::Binary(data) if !data.is_empty() => match data[0] {
                     MSG_INPUT if writable && data.len() > 1 => {
                         // `Bytes::slice` is zero-copy (refcount bump + offset adjust).
-                        if cmd_tx.send(PtyCmd::Input(data.slice(1..))).await.is_err() {
+                        if cmd_tx.send(data.slice(1..)).await.is_err() {
                             break;
                         }
                     }
@@ -314,9 +396,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
                         let cols = u16::from_be_bytes([data[1], data[2]]);
                         let rows = u16::from_be_bytes([data[3], data[4]]);
                         if cols > 0 && rows > 0 {
-                            // Resize is idempotent; best-effort, skip if the
-                            // channel is full rather than blocking the reader.
-                            let _ = cmd_tx.try_send(PtyCmd::Resize(cols, rows));
+                            // Never blocks, and the newest size replaces any unapplied one.
+                            resize_tx.send_replace((cols, rows));
                         }
                     }
                     _ => {}
@@ -356,14 +437,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
 // ── PTY main loop ─────────────────────────────────────────────────────────────
 
 /// Owns `PtySession`. Reads PTY output with a 1 ms coalesce window (up to
-/// 16 KiB per frame), handles incoming keystrokes/resize commands, and sends
+/// 16 KiB per frame), feeds input and resizes to the shell, and sends
 /// WebSocket keepalive pings — all in a single task.
-async fn pty_main_loop(
-    session: PtySession,
-    mut cmd_rx: mpsc::Receiver<PtyCmd>,
-    out_tx: mpsc::Sender<Message>,
-    ping_interval: Duration,
-) {
+async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Sender<Message>, ping_interval: Duration) {
     let mut buf = [0u8; PTY_BUF_SIZE];
     // Pre-allocate the coalesce buffer with the MSG_OUTPUT type byte already
     // at index 0, so each flush is a single Binary frame with no header copy.
@@ -375,12 +451,13 @@ async fn pty_main_loop(
     // back, filling the small outbound queue with pings instead of output.
     ping_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     ping_ticker.tick().await; // discard the immediate first tick
+    let mut busy_ticker = time::interval(BUSY_ACK_INTERVAL);
+    busy_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
 
     // Working-directory tracking for the explorer's auto-cd. Reported once up
     // front so a client that enables auto-cd before running anything still knows
     // where the shell started, then only when the path actually changes.
     let mut last_cwd = String::new();
-    let mut echo = EchoAck::default();
     if let Some(msg) = cwd_frame(&session, &mut last_cwd) {
         if out_tx.send(msg).await.is_err() {
             return;
@@ -388,13 +465,14 @@ async fn pty_main_loop(
     }
 
     'outer: loop {
+        // Read before `input.serve` borrows `input` for the select.
+        let ack_due = input.echo.due_at();
+        let backed_up = !input.frames.is_empty();
         tokio::select! {
             biased;
 
             // ── Client → PTY (keystrokes / resize) ───────────────────────────
-            cmd = cmd_rx.recv() => {
-                if apply_cmd(cmd, &session, &mut echo).await { break; }
-            },
+            go = input.serve(&session) => if !go { break },
 
             // ── PTY → client (hot path) ───────────────────────────────────────
             res = session.read(&mut buf) => match res {
@@ -412,12 +490,10 @@ async fn pty_main_loop(
                         'inner: loop {
                             tokio::select! {
                                 biased;
-                                cmd = cmd_rx.recv() => {
-                                    if apply_cmd(cmd, &session, &mut echo).await { break 'outer; }
-                                },
+                                go = input.serve(&session) => if !go { break 'outer },
                                 res = session.read(&mut buf) => match res {
                                     Ok(0) | Err(_) => {
-                                        flush_coalesce(&mut coalesce, &out_tx, &mut cmd_rx, &session, &mut echo).await;
+                                        flush_coalesce(&mut coalesce, &out_tx, &session, &mut input).await;
                                         break 'outer;
                                     }
                                     Ok(n) => {
@@ -432,30 +508,36 @@ async fn pty_main_loop(
                         }
                     }
 
-                    if flush_coalesce(&mut coalesce, &out_tx, &mut cmd_rx, &session, &mut echo).await { break; }
+                    if flush_coalesce(&mut coalesce, &out_tx, &session, &mut input).await { break; }
 
                     // A password prompt turns echo off as it is printed: tell
                     // local echo right behind the prompt, not at the next key.
                     let hidden = session.hides_input();
-                    if hidden != echo.hidden {
-                        let msg = echo.frame(hidden);
-                        if out_tx.send(msg).await.is_err() { break; }
+                    if hidden != input.echo.hidden {
+                        let msg = input.echo.frame(hidden);
+                        if send_status(msg, &out_tx, &session, &mut input).await { break; }
                     }
 
                     // A finished output burst is the cheapest signal that a
                     // command completed and the prompt was redrawn — the moment
                     // the shell's cwd can have changed.
                     if let Some(msg) = cwd_frame(&session, &mut last_cwd) {
-                        if out_tx.send(msg).await.is_err() { break; }
+                        if send_status(msg, &out_tx, &session, &mut input).await { break; }
                     }
                 }
             },
 
             // ── Echo acknowledgement: after any output read above (biased) ──
-            _ = time::sleep_until(echo.due_at().unwrap_or_else(time::Instant::now)), if echo.due_at().is_some() => {
-                echo.ack_due();
-                let msg = echo.frame(session.hides_input());
-                if out_tx.send(msg).await.is_err() { break; }
+            _ = time::sleep_until(ack_due.unwrap_or_else(time::Instant::now)), if ack_due.is_some() => {
+                input.echo.ack_due();
+                let msg = input.echo.frame(session.hides_input());
+                if send_status(msg, &out_tx, &session, &mut input).await { break; }
+            },
+
+            // ── Input backed up: the browser still hears from the server ────
+            _ = busy_ticker.tick(), if backed_up => {
+                let msg = input.echo.frame(session.hides_input());
+                if send_status(msg, &out_tx, &session, &mut input).await { break; }
             },
 
             // ── Keepalive ping (merged here — avoids a 4th task + ~64 KiB stack)
@@ -487,30 +569,44 @@ async fn pty_main_loop(
 async fn flush_coalesce(
     coalesce: &mut BytesMut,
     tx: &mpsc::Sender<Message>,
-    cmd_rx: &mut mpsc::Receiver<PtyCmd>,
     session: &PtySession,
-    echo: &mut EchoAck,
+    input: &mut Input,
 ) -> bool {
     if coalesce.len() <= 1 {
         return false;
     }
-    let permit = loop {
-        tokio::select! {
-            biased;
-            cmd = cmd_rx.recv() => {
-                if apply_cmd(cmd, session, echo).await { return true; }
-            },
-            permit = tx.reserve() => match permit {
-                Ok(p)  => break p,
-                Err(_) => return true,
-            },
-        }
-    };
+    let Some(permit) = reserve(tx, session, input).await else { return true };
     let payload = coalesce.split().freeze();
     coalesce.reserve(MAX_COALESCE_SIZE + 1);
     coalesce.extend_from_slice(&[MSG_OUTPUT]);
     permit.send(Message::Binary(payload));
     false
+}
+
+/// Send a small status frame (echo ack, cwd) the way output is flushed: while
+/// the outbound queue is full, keystrokes are still applied. Returns `true` if
+/// the session should stop.
+async fn send_status(msg: Message, tx: &mpsc::Sender<Message>, session: &PtySession, input: &mut Input) -> bool {
+    let Some(permit) = reserve(tx, session, input).await else { return true };
+    permit.send(msg);
+    false
+}
+
+/// Wait for room in the outbound queue while still serving input, so Ctrl+C
+/// reaches the shell without waiting for the client to drain the backlog.
+/// `None` if the session should stop.
+async fn reserve<'a>(
+    tx: &'a mpsc::Sender<Message>,
+    session: &PtySession,
+    input: &mut Input,
+) -> Option<mpsc::Permit<'a, Message>> {
+    loop {
+        tokio::select! {
+            biased;
+            go = input.serve(session) => if !go { return None },
+            permit = tx.reserve() => return permit.ok(),
+        }
+    }
 }
 
 /// Build a `MSG_CWD` frame when the shell has moved to a different directory.
@@ -530,28 +626,6 @@ fn cwd_frame(session: &PtySession, last: &mut String) -> Option<Message> {
     frame.extend_from_slice(cwd.as_bytes());
     *last = cwd;
     Some(Message::Binary(frame.freeze()))
-}
-
-/// Apply a `PtyCmd`. Returns `true` if the loop should exit.
-async fn apply_cmd(cmd: Option<PtyCmd>, session: &PtySession, echo: &mut EchoAck) -> bool {
-    match cmd {
-        None => true, // cmd_rx closed → ws_reader exited
-        Some(PtyCmd::Input(data)) => {
-            if let Err(e) = session.write(&data).await {
-                tracing::error!("PTY write error: {}", e);
-                return true;
-            }
-            echo.on_input();
-            false
-        }
-        Some(PtyCmd::Resize(cols, rows)) => {
-            if let Err(e) = session.resize(rows, cols) {
-                // Non-fatal: the terminal just won't reflow until the next resize.
-                tracing::warn!("PTY resize error: {}", e);
-            }
-            false
-        }
-    }
 }
 
 /// Check HTTP Basic Auth against a pre-built expected header value.
@@ -648,6 +722,110 @@ mod tests {
         assert!(echo.due_at().is_none());
         let Message::Binary(frame) = echo.frame(true) else { panic!("binary frame") };
         assert_eq!(&frame[..], &[MSG_ECHO_ACK, 0, 0, 0, 3, 1]);
+    }
+
+    /// A paste into a program that echoes it (`cat`) once hung the session
+    /// for good from 16 KiB: an awaited PTY write stopped PTY reads, so `cat`
+    /// blocked on output and stopped reading input.
+    #[tokio::test]
+    async fn big_paste_into_an_echoing_program_does_not_hang() {
+        let session = PtySession::spawn("/bin/cat", &[], "", "xterm", None, None).unwrap();
+        let (cmd_tx, input) = test_input();
+        let (out_tx, mut out_rx) = mpsc::channel(WS_OUT_CAP);
+        let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::from_secs(60)));
+        let paste = ("x".repeat(99) + "\n").repeat(10 * 1024); // 1 MiB of 100-byte lines
+        cmd_tx.send(Bytes::from(paste.clone())).await.unwrap();
+        // The terminal's echo plus cat's copy: at least twice the paste.
+        let mut output = 0;
+        let drained = time::timeout(Duration::from_secs(20), async {
+            while output < 2 * paste.len() {
+                match out_rx.recv().await {
+                    Some(Message::Binary(frame)) if frame[0] == MSG_OUTPUT => output += frame.len() - 1,
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        })
+        .await;
+        pty.abort();
+        assert!(drained.is_ok() && output >= 2 * paste.len(), "session hung after {output} output bytes");
+    }
+
+    /// A status frame waiting on a full outbound queue (slow client) must not
+    /// hold keystrokes back from the shell: Ctrl+C has to get through.
+    #[tokio::test]
+    async fn status_frames_keep_taking_input_while_the_queue_is_full() {
+        let session = PtySession::spawn("/bin/cat", &[], "", "xterm", None, None).unwrap();
+        let (cmd_tx, mut input) = test_input();
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        out_tx.try_send(Message::Ping(Bytes::new())).unwrap(); // the client isn't reading
+        cmd_tx.send(Bytes::from_static(b"\x03")).await.unwrap();
+        let msg = Message::Binary(Bytes::from_static(&[MSG_CWD, b'/']));
+        let sent = send_status(msg, &out_tx, &session, &mut input);
+        assert!(time::timeout(Duration::from_millis(300), sent).await.is_err(), "queue is still full");
+        assert_eq!((input.echo.received, input.bytes), (1, 0), "Ctrl+C was written to the shell meanwhile");
+    }
+
+    /// While a program doesn't read its input, the browser still hears from
+    /// the server (or it would offer to reconnect), and the acknowledgement
+    /// doesn't claim the stuck paste reached the shell.
+    #[tokio::test]
+    async fn backed_up_input_keeps_acking_without_counting_unwritten_frames() {
+        let session = PtySession::spawn("/bin/sleep", &["60".into()], "", "xterm", None, None).unwrap();
+        let (cmd_tx, input) = test_input();
+        let (out_tx, mut out_rx) = mpsc::channel(WS_OUT_CAP);
+        let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::from_secs(60)));
+        // Lines: without newlines the driver drops input past one line, unread or not.
+        cmd_tx.send(Bytes::from(("x".repeat(99) + "\n").repeat(2560))).await.unwrap();
+        let mut acks = vec![];
+        let _ = time::timeout(Duration::from_millis(2500), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Binary(frame) = msg {
+                    if frame[0] == MSG_ECHO_ACK {
+                        acks.push(u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]));
+                    }
+                }
+            }
+        })
+        .await;
+        pty.abort();
+        assert!(acks.len() >= 2, "an ack about every second while backed up: {acks:?}");
+        assert!(acks.iter().all(|&seq| seq == 0), "the paste isn't written yet: {acks:?}");
+    }
+
+    /// Ctrl+C typed behind a paste into a slow reader waits only for what the
+    /// kernel already holds (~64 KiB), not for the rest of the paste: 10k
+    /// lines at a few ms each would take most of a minute.
+    #[tokio::test]
+    async fn ctrl_c_interrupts_a_slow_reader_behind_a_paste() {
+        let slow_reader = vec!["-c".into(), "while read l; do sleep 0.001; done".into()];
+        let session = PtySession::spawn("/bin/sh", &slow_reader, "", "xterm", None, None).unwrap();
+        let (cmd_tx, input) = test_input();
+        let (out_tx, mut out_rx) = mpsc::channel(WS_OUT_CAP);
+        let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::from_secs(60)));
+        tokio::spawn(async move { while out_rx.recv().await.is_some() {} });
+        cmd_tx.send(Bytes::from(("x".repeat(99) + "\n").repeat(10 * 1024))).await.unwrap();
+        time::sleep(Duration::from_millis(200)).await;
+        cmd_tx.send(Bytes::from_static(b"\x03")).await.unwrap();
+        // SIGINT ends the reader, and with it the session.
+        assert!(time::timeout(Duration::from_secs(10), pty).await.is_ok(), "Ctrl+C waited behind the paste");
+    }
+
+    #[test]
+    fn lone_ctrl_c_drops_queued_input_but_counts_it() {
+        let (_cmd_tx, mut input) = test_input();
+        input.queue(Bytes::from(vec![b'x'; 100_000]));
+        input.queue(Bytes::from_static(b"ab"));
+        input.queue(Bytes::from_static(b"\x03"));
+        assert_eq!(input.frames, [Bytes::from_static(b"\x03")]);
+        assert_eq!((input.bytes, input.echo.received), (1, 2));
+    }
+
+    fn test_input() -> (mpsc::Sender<Bytes>, Input) {
+        let (cmd_tx, cmd_rx) = mpsc::channel(PTY_CMD_CAP);
+        // The size sender is dropped: no resizes, and that branch is just disabled.
+        let (_, resize_rx) = watch::channel((0, 0));
+        (cmd_tx, Input::new(cmd_rx, resize_rx))
     }
 
     #[test]
