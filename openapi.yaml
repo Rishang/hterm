@@ -33,7 +33,7 @@ info:
     All routes can be prefixed with a custom base path using the `--base-path` flag.
     Example: `--base-path /terminal` results in routes like `/terminal/api/config`
 
-  version: 0.4.1
+  version: 0.4.2
   contact:
     name: GitHub Repository
     url: https://github.com/Rishang/hterm
