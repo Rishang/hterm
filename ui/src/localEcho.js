@@ -16,9 +16,12 @@ export const LOCAL_ECHO_MODES = [
   { value: "on", label: "Always" },
 ];
 
-/** A stored mode, or `off` for anything unknown. @returns {LocalEchoMode} */
+/** Used until the user picks a mode. @type {LocalEchoMode} */
+export const DEFAULT_LOCAL_ECHO = "auto";
+
+/** A stored mode, or the default for anything unknown. @returns {LocalEchoMode} */
 export function localEchoMode(value) {
-  return LOCAL_ECHO_MODES.find((m) => m.value === value)?.value ?? "off";
+  return LOCAL_ECHO_MODES.find((m) => m.value === value)?.value ?? DEFAULT_LOCAL_ECHO;
 }
 
 /** Prediction state for one terminal; see `LocalEcho`. */

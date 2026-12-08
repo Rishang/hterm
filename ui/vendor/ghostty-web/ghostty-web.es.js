@@ -1236,7 +1236,7 @@ class it {
    */
   resize(t, i) {
     const e = t * this.metrics.width, s = i * this.metrics.height;
-    this.canvas.style.width = `${e}px`, this.canvas.style.height = `${s}px`, this.canvas.width = e * this.devicePixelRatio, this.canvas.height = s * this.devicePixelRatio, this.ctx.scale(this.devicePixelRatio, this.devicePixelRatio), this.ctx.textBaseline = "alphabetic", this.ctx.textAlign = "left", this.ctx.fillStyle = this.theme.background, this.ctx.fillRect(0, 0, e, s);
+    this.canvas.style.width = `${e}px`, this.canvas.style.height = `${s}px`, this.canvas.width = Math.round(e * this.devicePixelRatio), this.canvas.height = Math.round(s * this.devicePixelRatio), this.ctx.scale(this.devicePixelRatio, this.devicePixelRatio), this.ctx.textBaseline = "alphabetic", this.ctx.textAlign = "left", this.ctx.fillStyle = this.theme.background, this.ctx.fillRect(0, 0, e, s);
   }
   // ==========================================================================
   // Main Rendering
@@ -1250,7 +1250,7 @@ class it {
     const n = t.getCursor(), o = t.getDimensions();
     this.precomputeKittyState(t, o.rows);
     const a = s ? s.getScrollbackLength() : 0;
-    (b = t.needsFullRedraw) != null && b.call(t) && (i = !0), (this.canvas.width !== o.cols * this.metrics.width * this.devicePixelRatio || this.canvas.height !== o.rows * this.metrics.height * this.devicePixelRatio) && (this.resize(o.cols, o.rows), i = !0), e !== this.lastViewportY && (i = !0, this.lastViewportY = e);
+    (b = t.needsFullRedraw) != null && b.call(t) && (i = !0), (this.canvas.width !== Math.round(o.cols * this.metrics.width * this.devicePixelRatio) || this.canvas.height !== Math.round(o.rows * this.metrics.height * this.devicePixelRatio)) && (this.resize(o.cols, o.rows), i = !0), e !== this.lastViewportY && (i = !0, this.lastViewportY = e);
     const h = n.x !== this.lastCursorPosition.x || n.y !== this.lastCursorPosition.y;
     if (h || this.cursorBlink) {
       if (!i && !t.isRowDirty(n.y)) {
@@ -2507,19 +2507,21 @@ const V = class W extends G {
       get activeVersion() {
         return "15.1";
       }
-    }, this.selectionChangeEmitter = new T(), this.keyEmitter = new T(), this.renderEmitter = new T(), this.mouseCursorChangeEmitter = new T(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.currentTheme = { ...k }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
-      if (this.animationFrameId = void 0, this.isDisposed || !this.isOpen)
+    }, this.selectionChangeEmitter = new T(), this.keyEmitter = new T(), this.renderEmitter = new T(), this.mouseCursorChangeEmitter = new T(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.hidden = !1, this.fullRenderPending = !1, this.currentTheme = { ...k }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
+      if (this.animationFrameId = void 0, this.isDisposed || !this.isOpen || this.hidden)
         return;
       if (this.wasmTerm.getMode(2026, !1)) {
-        const s = performance.now();
-        if (this.syncOutputStartTime === void 0 && (this.syncOutputStartTime = s), s - this.syncOutputStartTime < W.SYNC_OUTPUT_TIMEOUT_MS) {
+        const r = performance.now();
+        if (this.syncOutputStartTime === void 0 && (this.syncOutputStartTime = r), r - this.syncOutputStartTime < W.SYNC_OUTPUT_TIMEOUT_MS) {
           this.requestRender();
           return;
         }
       }
-      this.syncOutputStartTime = void 0, this.renderer.render(this.wasmTerm, !1, this.viewportY, this, this.scrollbarOpacity), this.renderEmitter.fire({ start: 0, end: this.rows - 1 });
-      const e = this.wasmTerm.getCursor();
-      (e.x !== this.lastCursorX || e.y !== this.lastCursorY) && (this.lastCursorX = e.x, this.lastCursorY = e.y, this.cursorMoveEmitter.fire()), this.syncTextareaToCursor(e.x, e.y);
+      this.syncOutputStartTime = void 0;
+      const e = this.fullRenderPending;
+      this.fullRenderPending = !1, this.renderer.render(this.wasmTerm, e, this.viewportY, this, this.scrollbarOpacity), this.renderEmitter.fire({ start: 0, end: this.rows - 1 });
+      const s = this.wasmTerm.getCursor();
+      (s.x !== this.lastCursorX || s.y !== this.lastCursorY) && (this.lastCursorX = s.x, this.lastCursorY = s.y, this.cursorMoveEmitter.fire()), this.syncTextareaToCursor(s.x, s.y);
     }, this.lastOsc22Cursor = "", this.animateScroll = () => {
       if (!this.wasmTerm || this.scrollAnimationStartTime === void 0)
         return;
@@ -2737,7 +2739,10 @@ const V = class W extends G {
       throw new Error("Terminal is already open");
     if (this.isDisposed)
       throw new Error("Terminal has been disposed");
-    this.element = t, this.isOpen = !0;
+    this.element = t, this.isOpen = !0, typeof IntersectionObserver < "u" && (this.visibilityObserver = new IntersectionObserver((i) => {
+      const e = !i[i.length - 1].isIntersecting;
+      e !== this.hidden && (this.hidden = e, e || (this.fullRenderPending = !0, this.requestRender()));
+    }), this.visibilityObserver.observe(t));
     try {
       t.setAttribute("tabindex", "-1"), t.setAttribute("role", "textbox"), t.setAttribute("aria-label", "Terminal input"), t.setAttribute("aria-multiline", "true"), this.canvas = document.createElement("canvas"), this.canvas.style.display = "block", this.canvas.style.cursor = "text", t.appendChild(this.canvas), this.textarea = document.createElement("textarea"), this.textarea.setAttribute("autocorrect", "off"), this.textarea.setAttribute("autocapitalize", "off"), this.textarea.setAttribute("spellcheck", "false"), this.textarea.setAttribute("tabindex", "0"), this.textarea.setAttribute("aria-label", "Terminal input"), this.textarea.style.position = "absolute", this.textarea.style.left = "0", this.textarea.style.top = "0", this.textarea.style.width = "1px", this.textarea.style.height = "1px", this.textarea.style.padding = "0", this.textarea.style.border = "none", this.textarea.style.margin = "0", this.textarea.style.opacity = "0", this.textarea.style.clipPath = "inset(50%)", this.textarea.style.overflow = "hidden", this.textarea.style.whiteSpace = "nowrap", this.textarea.style.resize = "none", t.appendChild(this.textarea);
       const i = this.textarea;
@@ -3087,7 +3092,8 @@ const V = class W extends G {
     this.bootstrapCells && (this.bootstrapCells = null, this.bootstrapDirty = !0);
   }
   cleanupComponents() {
-    this.selectionManager && (this.selectionManager.dispose(), this.selectionManager = void 0), this.inputHandler && (this.inputHandler.dispose(), this.inputHandler = void 0), this.renderer && (this.renderer.dispose(), this.renderer = void 0), this.canvas && this.canvas.parentNode && (this.canvas.parentNode.removeChild(this.canvas), this.canvas = void 0), this.textarea && this.textarea.parentNode && (this.textarea.parentNode.removeChild(this.textarea), this.textarea = void 0), this.element && (this.element.removeEventListener("wheel", this.handleWheel), this.element.removeEventListener("mousedown", this.handleMouseDown, { capture: !0 }), this.element.removeEventListener("mousemove", this.handleMouseMove), this.element.removeEventListener("mouseleave", this.handleMouseLeave), this.element.removeEventListener("click", this.handleClick), this.element.removeAttribute("role"), this.element.removeAttribute("aria-label"), this.element.removeAttribute("aria-multiline")), this.isOpen && typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp), this.scrollbarHideTimeout && (window.clearTimeout(this.scrollbarHideTimeout), this.scrollbarHideTimeout = void 0), this.linkDetector && (this.linkDetector.dispose(), this.linkDetector = void 0), this.element = void 0, this.textarea = void 0;
+    var t;
+    this.selectionManager && (this.selectionManager.dispose(), this.selectionManager = void 0), this.inputHandler && (this.inputHandler.dispose(), this.inputHandler = void 0), this.renderer && (this.renderer.dispose(), this.renderer = void 0), this.canvas && this.canvas.parentNode && (this.canvas.parentNode.removeChild(this.canvas), this.canvas = void 0), this.textarea && this.textarea.parentNode && (this.textarea.parentNode.removeChild(this.textarea), this.textarea = void 0), this.element && (this.element.removeEventListener("wheel", this.handleWheel), this.element.removeEventListener("mousedown", this.handleMouseDown, { capture: !0 }), this.element.removeEventListener("mousemove", this.handleMouseMove), this.element.removeEventListener("mouseleave", this.handleMouseLeave), this.element.removeEventListener("click", this.handleClick), this.element.removeAttribute("role"), this.element.removeAttribute("aria-label"), this.element.removeAttribute("aria-multiline")), this.isOpen && typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp), this.scrollbarHideTimeout && (window.clearTimeout(this.scrollbarHideTimeout), this.scrollbarHideTimeout = void 0), this.linkDetector && (this.linkDetector.dispose(), this.linkDetector = void 0), (t = this.visibilityObserver) == null || t.disconnect(), this.visibilityObserver = void 0, this.element = void 0, this.textarea = void 0;
   }
   assertOpen() {
     if (this.isDisposed)
@@ -3172,10 +3178,10 @@ const V = class W extends G {
         const v = g ? "pointer" : "text";
         if (this.element && (this.element.style.cursor = v), this.canvas && (this.canvas.style.cursor = v), this.renderer)
           if (g) {
-            const C = ((f = this.wasmTerm) == null ? void 0 : f.getScrollbackLength()) || 0, M = this.getViewportY(), F = Math.max(0, Math.floor(M)), O = g.range.start.y - C + F, K = g.range.end.y - C + F;
-            O < this.rows && K >= 0 ? this.renderer.setHoveredLinkRange({
+            const C = ((f = this.wasmTerm) == null ? void 0 : f.getScrollbackLength()) || 0, M = this.getViewportY(), O = Math.max(0, Math.floor(M)), F = g.range.start.y - C + O, K = g.range.end.y - C + O;
+            F < this.rows && K >= 0 ? this.renderer.setHoveredLinkRange({
               startX: g.range.start.x,
-              startY: Math.max(0, O),
+              startY: Math.max(0, F),
               endX: g.range.end.x,
               endY: Math.min(this.rows - 1, K)
             }) : this.renderer.setHoveredLinkRange(null);

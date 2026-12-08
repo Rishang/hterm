@@ -192,29 +192,27 @@ impl PtySession {
         }
     }
 
-    /// Write all of `data` to the PTY master, delivering it to the shell as
-    /// if typed.  Retries on partial writes so no keystrokes are silently lost
-    /// when the kernel's PTY buffer is full.
-    pub async fn write(&self, data: &[u8]) -> io::Result<usize> {
-        let mut written = 0;
-        while written < data.len() {
+    /// Write as much of `data` to the PTY master as the kernel takes now,
+    /// delivering it to the shell as if typed; waits until it takes some.
+    /// Returns the bytes written. Cancel safe: nothing is written unless the
+    /// future completes, so it can race PTY reads in a `select!`. Callers
+    /// must not await a whole large write while not reading: a program that
+    /// echoes its input (`cat`) stops reading once its output backs up.
+    pub async fn write_some(&self, data: &[u8]) -> io::Result<usize> {
+        loop {
             let mut guard = self.master.ready(Interest::WRITABLE).await?;
             match guard.try_io(|fd| {
-                let remaining = &data[written..];
-                let n =
-                    unsafe { libc::write(fd.as_raw_fd(), remaining.as_ptr() as *const libc::c_void, remaining.len()) };
+                let n = unsafe { libc::write(fd.as_raw_fd(), data.as_ptr() as *const libc::c_void, data.len()) };
                 if n < 0 {
                     Err(io::Error::last_os_error())
                 } else {
                     Ok(n as usize)
                 }
             }) {
-                Ok(Ok(n)) => written += n,
-                Ok(Err(e)) => return Err(e),
+                Ok(result) => return result,
                 Err(_would_block) => continue,
             }
         }
-        Ok(written)
     }
 
     /// The shell's current working directory, or `None` if it cannot be read.
