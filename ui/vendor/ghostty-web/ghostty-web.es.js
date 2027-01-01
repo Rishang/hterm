@@ -1,4 +1,4 @@
-import { K as c, a as _, M as E, b as W, C as T, c as D, E as x, T as G, G as q } from "./terminal-core-4524633f.js";
+import { K as c, a as _, M as R, b as W, C as T, c as D, E as k, T as G, G as q } from "./terminal-core-4524633f.js";
 import { D as wt, d as bt, e as vt } from "./terminal-core-4524633f.js";
 const $ = {
   // Letters
@@ -134,8 +134,8 @@ const $ = {
    * @param inputElement - Optional input element for beforeinput events
    * @param mouseConfig - Optional mouse tracking configuration
    */
-  constructor(t, i, e, s, r, n, o, a, l, h) {
-    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.beforeInputListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.mousedownListener = null, this.mouseupListener = null, this.mousemoveListener = null, this.wheelListener = null, this.isComposing = !1, this.compositionJustEnded = !1, this.pendingKeyAfterComposition = null, this.isDisposed = !1, this.mouseButtonsPressed = 0, this.lastKeyDownData = null, this.lastKeyDownTime = 0, this.lastPasteData = null, this.lastPasteTime = 0, this.lastPasteSource = null, this.lastCompositionData = null, this.lastCompositionTime = 0, this.lastBeforeInputData = null, this.lastBeforeInputTime = 0, this.syncedEncoderOptions = /* @__PURE__ */ new Map(), this.decoder = new TextDecoder(), this.encoder = t.createKeyEncoder(), this.encoder.setOption(_.ALT_ESC_PREFIX, !0), this.container = i, this.inputElement = l, this.onDataCallback = e, this.onBellCallback = s, this.onKeyCallback = r, this.customKeyEventHandler = n, this.getModeCallback = o, this.onCopyCallback = a, this.mouseConfig = h, this.attach();
+  constructor(t, i, e, s, r, n, o, a, h, l) {
+    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.beforeInputListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.mousedownListener = null, this.mouseupListener = null, this.mousemoveListener = null, this.wheelListener = null, this.isComposing = !1, this.compositionJustEnded = !1, this.pendingKeyAfterComposition = null, this.isDisposed = !1, this.mouseButtonsPressed = 0, this.lastKeyDownData = null, this.lastKeyDownTime = 0, this.lastPasteData = null, this.lastPasteTime = 0, this.lastPasteSource = null, this.lastCompositionData = null, this.lastCompositionTime = 0, this.lastBeforeInputData = null, this.lastBeforeInputTime = 0, this.syncedEncoderOptions = /* @__PURE__ */ new Map(), this.decoder = new TextDecoder(), this.encoder = t.createKeyEncoder(), this.encoder.setOption(_.ALT_ESC_PREFIX, !0), this.container = i, this.inputElement = h, this.onDataCallback = e, this.onBellCallback = s, this.onKeyCallback = r, this.customKeyEventHandler = n, this.getModeCallback = o, this.onCopyCallback = a, this.mouseConfig = l, this.attach();
   }
   /**
    * Set custom key event handler (for runtime updates)
@@ -173,8 +173,8 @@ const $ = {
    * @returns Mods flags
    */
   extractModifiers(t) {
-    let i = E.NONE;
-    return t.shiftKey && (i |= E.SHIFT), t.ctrlKey && (i |= E.CTRL), t.altKey && (i |= E.ALT), t.metaKey && (i |= E.SUPER), i;
+    let i = R.NONE;
+    return t.shiftKey && (i |= R.SHIFT), t.ctrlKey && (i |= R.CTRL), t.altKey && (i |= R.ALT), t.metaKey && (i |= R.SUPER), i;
   }
   /**
    * Handle keydown event
@@ -379,8 +379,8 @@ const $ = {
    * Send mouse event to terminal
    */
   sendMouseEvent(t, i, e, s, r) {
-    var l, h;
-    const n = this.getMouseModifiers(r), o = ((h = (l = this.mouseConfig) == null ? void 0 : l.hasSgrMouseMode) == null ? void 0 : h.call(l)) ?? !0;
+    var h, l;
+    const n = this.getMouseModifiers(r), o = ((l = (h = this.mouseConfig) == null ? void 0 : h.hasSgrMouseMode) == null ? void 0 : l.call(h)) ?? !0;
     let a;
     if (o)
       a = this.encodeMouseSGR(t, i, e, s, n);
@@ -666,27 +666,27 @@ class J {
       const o = r.getCell(n);
       if (!o || o.getHyperlinkId() === 0 || !this.terminal.wasmTerm)
         continue;
-      const l = this.terminal.wasmTerm.getScrollbackLength(), h = t - l;
+      const h = this.terminal.wasmTerm.getScrollbackLength(), l = t - h;
       let u;
-      if (h < 0 ? u = this.terminal.wasmTerm.getScrollbackHyperlinkUri(t, n) : u = this.terminal.wasmTerm.getHyperlinkUri(h, n), u) {
-        let d = n;
-        for (let m = n + 1; m < r.length; m++) {
-          const g = r.getCell(m);
-          if (!g || g.getHyperlinkId() === 0 || (h < 0 ? this.terminal.wasmTerm.getScrollbackHyperlinkUri(t, m) : this.terminal.wasmTerm.getHyperlinkUri(h, m)) !== u)
+      if (l < 0 ? u = this.terminal.wasmTerm.getScrollbackHyperlinkUri(t, n) : u = this.terminal.wasmTerm.getHyperlinkUri(l, n), u) {
+        let m = n;
+        for (let d = n + 1; d < r.length; d++) {
+          const f = r.getCell(d);
+          if (!f || f.getHyperlinkId() === 0 || (l < 0 ? this.terminal.wasmTerm.getScrollbackHyperlinkUri(t, d) : this.terminal.wasmTerm.getHyperlinkUri(l, d)) !== u)
             break;
-          d = m;
+          m = d;
         }
-        for (let m = n; m <= d; m++)
-          s.add(m);
+        for (let d = n; d <= m; d++)
+          s.add(d);
         const p = {
           start: { x: n, y: t },
-          end: { x: d, y: t }
+          end: { x: m, y: t }
         };
         e.push({
           text: u,
           range: p,
-          activate: (m) => {
-            (m.ctrlKey || m.metaKey) && /^(https?|mailto):/i.test(u) && window.open(u, "_blank", "noopener,noreferrer");
+          activate: (d) => {
+            (d.ctrlKey || d.metaKey) && /^(https?|mailto):/i.test(u) && window.open(u, "_blank", "noopener,noreferrer");
           }
         });
       }
@@ -701,69 +701,69 @@ class J {
     const s = this.terminal.buffer.active;
     let r = i, n = e;
     for (; n > 0; ) {
-      const h = s.getLine(r);
-      if (!h)
+      const l = s.getLine(r);
+      if (!l)
         break;
-      const u = h.getCell(n - 1);
+      const u = l.getCell(n - 1);
       if (!u || u.getHyperlinkId() !== t)
         break;
       n--;
     }
     if (n === 0 && r > 0) {
-      let h = r - 1;
-      for (; h >= 0; ) {
-        const u = s.getLine(h);
+      let l = r - 1;
+      for (; l >= 0; ) {
+        const u = s.getLine(l);
         if (!u || u.length === 0)
           break;
-        const d = u.getCell(u.length - 1);
-        if (!d || d.getHyperlinkId() !== t)
+        const m = u.getCell(u.length - 1);
+        if (!m || m.getHyperlinkId() !== t)
           break;
-        r = h, n = 0;
+        r = l, n = 0;
         for (let p = u.length - 1; p >= 0; p--) {
-          const m = u.getCell(p);
-          if (!m || m.getHyperlinkId() !== t) {
+          const d = u.getCell(p);
+          if (!d || d.getHyperlinkId() !== t) {
             n = p + 1;
             break;
           }
         }
         if (n === 0)
-          h--;
+          l--;
         else
           break;
       }
     }
     let o = i, a = e;
-    const l = s.getLine(o);
-    if (l) {
-      for (; a < l.length - 1; ) {
-        const h = l.getCell(a + 1);
-        if (!h || h.getHyperlinkId() !== t)
+    const h = s.getLine(o);
+    if (h) {
+      for (; a < h.length - 1; ) {
+        const l = h.getCell(a + 1);
+        if (!l || l.getHyperlinkId() !== t)
           break;
         a++;
       }
-      if (a === l.length - 1) {
-        let h = o + 1;
+      if (a === h.length - 1) {
+        let l = o + 1;
         const u = s.length;
-        for (; h < u; ) {
-          const d = s.getLine(h);
-          if (!d || d.length === 0)
+        for (; l < u; ) {
+          const m = s.getLine(l);
+          if (!m || m.length === 0)
             break;
-          const p = d.getCell(0);
+          const p = m.getCell(0);
           if (!p || p.getHyperlinkId() !== t)
             break;
-          o = h, a = 0;
-          for (let m = 0; m < d.length; m++) {
-            const g = d.getCell(m);
-            if (!g)
+          o = l, a = 0;
+          for (let d = 0; d < m.length; d++) {
+            const f = m.getCell(d);
+            if (!f)
               break;
-            if (g.getHyperlinkId() !== t) {
-              a = m - 1;
+            if (f.getHyperlinkId() !== t) {
+              a = d - 1;
               break;
             }
-            a = m;
+            a = d;
           }
-          if (a === d.length - 1)
-            h++;
+          if (a === m.length - 1)
+            l++;
           else
             break;
         }
@@ -777,7 +777,7 @@ class J {
   dispose() {
   }
 }
-const B = class R {
+const B = class M {
   constructor(t) {
     this.terminal = t;
   }
@@ -791,17 +791,17 @@ const B = class R {
       return;
     }
     const r = this.lineToText(s);
-    R.URL_REGEX.lastIndex = 0;
-    let n = R.URL_REGEX.exec(r);
+    M.URL_REGEX.lastIndex = 0;
+    let n = M.URL_REGEX.exec(r);
     for (; n !== null; ) {
       let o = n[0];
       const a = n.index;
-      let l = n.index + o.length - 1;
-      const h = o.replace(R.TRAILING_PUNCTUATION, "");
-      for (h.length < o.length && (o = h, l = a + o.length - 1); o.endsWith(")"); ) {
+      let h = n.index + o.length - 1;
+      const l = o.replace(M.TRAILING_PUNCTUATION, "");
+      for (l.length < o.length && (o = l, h = a + o.length - 1); o.endsWith(")"); ) {
         const u = o.split("(").length - 1;
         if (o.split(")").length - 1 > u)
-          o = o.slice(0, -1), l--;
+          o = o.slice(0, -1), h--;
         else
           break;
       }
@@ -809,12 +809,12 @@ const B = class R {
         text: o,
         range: {
           start: { x: a, y: t },
-          end: { x: l, y: t }
+          end: { x: h, y: t }
         },
         activate: (u) => {
           (u.ctrlKey || u.metaKey) && window.open(o, "_blank", "noopener,noreferrer");
         }
-      }), n = R.URL_REGEX.exec(r);
+      }), n = M.URL_REGEX.exec(r);
     }
     i(e.length > 0 ? e : void 0);
   }
@@ -1142,7 +1142,7 @@ const Z = [
 function A(y) {
   return tt.get(y) ?? -1;
 }
-const et = 1109742, k = {
+const et = 1109742, E = {
   foreground: "#d4d4d4",
   background: "#1e1e1e",
   cursor: "#ffffff",
@@ -1174,10 +1174,10 @@ function Y(y, t) {
 class it {
   constructor(t, i = {}) {
     this.fontStrings = /* @__PURE__ */ new Map(), this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.onRequestRender = null, this.lastViewportY = 0, this.currentBuffer = null, this.kittyImageCache = /* @__PURE__ */ new Map(), this.kittyVirtualPlacements = /* @__PURE__ */ new Map(), this.currentDirectPlacements = [], this.lastKittyDirectSigs = /* @__PURE__ */ new Map(), this.kittyDamagedRows = /* @__PURE__ */ new Set(), this.currentRenderBuffer = null, this.currentKittyGraphics = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = t;
-    const e = t.getContext("2d", { alpha: !0 });
+    const e = t.getContext("2d", { alpha: !1 });
     if (!e)
       throw new Error("Failed to get 2D rendering context");
-    this.ctx = e, this.fontSize = i.fontSize ?? 15, this.fontFamily = i.fontFamily ?? "monospace", this.cursorStyle = i.cursorStyle ?? "block", this.cursorBlink = i.cursorBlink ?? !1, this.theme = { ...k, ...i.theme }, this.devicePixelRatio = i.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.palette = [
+    this.ctx = e, this.fontSize = i.fontSize ?? 15, this.fontFamily = i.fontFamily ?? "monospace", this.cursorStyle = i.cursorStyle ?? "block", this.cursorBlink = i.cursorBlink ?? !1, this.theme = { ...E, ...i.theme }, this.devicePixelRatio = i.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.palette = [
       this.theme.black,
       this.theme.red,
       this.theme.green,
@@ -1216,8 +1216,8 @@ class it {
   measureFont() {
     const i = document.createElement("canvas").getContext("2d");
     i.font = this.buildFontString();
-    const e = i.measureText("M"), s = e.fontBoundingBoxAscent || e.actualBoundingBoxAscent || this.fontSize * 0.8, r = e.fontBoundingBoxDescent || e.actualBoundingBoxDescent || this.fontSize * 0.2, n = this.devicePixelRatio, o = Math.ceil(e.width * n) / n, a = Math.ceil((s + r) * n) / n, l = Math.ceil(s * n) / n;
-    return { width: o, height: a, baseline: l };
+    const e = i.measureText("M"), s = e.fontBoundingBoxAscent || e.actualBoundingBoxAscent || this.fontSize * 0.8, r = e.fontBoundingBoxDescent || e.actualBoundingBoxDescent || this.fontSize * 0.2, n = this.devicePixelRatio, o = Math.ceil(e.width * n) / n, a = Math.ceil((s + r) * n) / n, h = Math.ceil(s * n) / n;
+    return { width: o, height: a, baseline: h };
   }
   /**
    * Remeasure font metrics (call after font loads or changes)
@@ -1248,94 +1248,96 @@ class it {
    * Render the terminal buffer to canvas
    */
   render(t, i = !1, e = 0, s, r = 1) {
-    var b;
+    var x;
     this.currentBuffer = t, this.currentRenderBuffer = t;
     const n = t.getCursor(), o = t.getDimensions();
     this.precomputeKittyState(t, o.rows);
     const a = s ? s.getScrollbackLength() : 0;
-    (b = t.needsFullRedraw) != null && b.call(t) && (i = !0), (this.canvas.width !== Math.round(o.cols * this.metrics.width * this.devicePixelRatio) || this.canvas.height !== Math.round(o.rows * this.metrics.height * this.devicePixelRatio)) && (this.resize(o.cols, o.rows), i = !0), e !== this.lastViewportY && (i = !0, this.lastViewportY = e);
-    const h = n.x !== this.lastCursorPosition.x || n.y !== this.lastCursorPosition.y;
-    if (h && this.cursorBlink && (this.stopCursorBlink(), this.startCursorBlink()), h || this.cursorBlink) {
+    (x = t.needsFullRedraw) != null && x.call(t) && (i = !0);
+    const h = window.devicePixelRatio || 1;
+    h !== this.devicePixelRatio && (this.devicePixelRatio = h, this.remeasureFont()), (this.canvas.width !== Math.round(o.cols * this.metrics.width * this.devicePixelRatio) || this.canvas.height !== Math.round(o.rows * this.metrics.height * this.devicePixelRatio)) && (this.resize(o.cols, o.rows), i = !0), e !== this.lastViewportY && (i = !0, this.lastViewportY = e);
+    const u = n.x !== this.lastCursorPosition.x || n.y !== this.lastCursorPosition.y;
+    if (u && this.cursorBlink && (this.stopCursorBlink(), this.startCursorBlink()), u || this.cursorBlink) {
       if (!i && !t.isRowDirty(n.y)) {
-        const f = t.getLine(n.y);
-        f && this.renderLine(f, n.y, o.cols);
+        const g = t.getLine(n.y);
+        g && this.renderLine(g, n.y, o.cols);
       }
-      if (h && !i) {
-        const f = t.getLine(this.lastCursorPosition.y);
-        f && this.renderLine(f, this.lastCursorPosition.y, o.cols);
+      if (u && !i) {
+        const g = t.getLine(this.lastCursorPosition.y);
+        g && this.renderLine(g, this.lastCursorPosition.y, o.cols);
       }
     }
-    const u = this.selectionManager && this.selectionManager.hasSelection(), d = /* @__PURE__ */ new Set();
-    if (this.currentSelectionCoords = u ? this.selectionManager.getSelectionCoords() : null, this.currentSelectionCoords) {
-      const f = this.currentSelectionCoords;
-      for (let v = f.startRow; v <= f.endRow; v++)
-        d.add(v);
+    const m = this.selectionManager && this.selectionManager.hasSelection(), p = /* @__PURE__ */ new Set();
+    if (this.currentSelectionCoords = m ? this.selectionManager.getSelectionCoords() : null, this.currentSelectionCoords) {
+      const g = this.currentSelectionCoords;
+      for (let v = g.startRow; v <= g.endRow; v++)
+        p.add(v);
     }
     if (this.selectionManager) {
-      const f = this.selectionManager.getDirtySelectionRows();
-      if (f.size > 0) {
-        for (const v of f)
-          d.add(v);
+      const g = this.selectionManager.getDirtySelectionRows();
+      if (g.size > 0) {
+        for (const v of g)
+          p.add(v);
         this.selectionManager.clearDirtySelectionRows();
       }
     }
-    const p = /* @__PURE__ */ new Set(), m = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId, g = JSON.stringify(this.hoveredLinkRange) !== JSON.stringify(this.previousHoveredLinkRange);
-    if (m) {
-      for (let f = 0; f < o.rows; f++) {
+    const d = /* @__PURE__ */ new Set(), f = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId, w = JSON.stringify(this.hoveredLinkRange) !== JSON.stringify(this.previousHoveredLinkRange);
+    if (f) {
+      for (let g = 0; g < o.rows; g++) {
         let v = null;
         if (e > 0)
-          if (f < e && s) {
-            const C = a - Math.floor(e) + f;
+          if (g < e && s) {
+            const C = a - Math.floor(e) + g;
             v = s.getScrollbackLine(C);
           } else {
-            const C = f - Math.floor(e);
+            const C = g - Math.floor(e);
             v = t.getLine(C);
           }
         else
-          v = t.getLine(f);
+          v = t.getLine(g);
         if (v) {
           for (const C of v)
             if (C.hyperlink_id === this.hoveredHyperlinkId || C.hyperlink_id === this.previousHoveredHyperlinkId) {
-              p.add(f);
+              d.add(g);
               break;
             }
         }
       }
       this.previousHoveredHyperlinkId = this.hoveredHyperlinkId;
     }
-    if (g) {
+    if (w) {
       if (this.previousHoveredLinkRange)
-        for (let f = this.previousHoveredLinkRange.startY; f <= this.previousHoveredLinkRange.endY; f++)
-          p.add(f);
+        for (let g = this.previousHoveredLinkRange.startY; g <= this.previousHoveredLinkRange.endY; g++)
+          d.add(g);
       if (this.hoveredLinkRange)
-        for (let f = this.hoveredLinkRange.startY; f <= this.hoveredLinkRange.endY; f++)
-          p.add(f);
+        for (let g = this.hoveredLinkRange.startY; g <= this.hoveredLinkRange.endY; g++)
+          d.add(g);
       this.previousHoveredLinkRange = this.hoveredLinkRange;
     }
-    let w = !1;
-    const S = /* @__PURE__ */ new Set();
-    for (let f = 0; f < o.rows; f++)
-      (e > 0 ? !0 : i || t.isRowDirty(f) || d.has(f) || p.has(f) || this.kittyDamagedRows.has(f)) && (S.add(f), f > 0 && S.add(f - 1), f < o.rows - 1 && S.add(f + 1));
-    for (let f = 0; f < o.rows; f++) {
-      if (!S.has(f))
+    let S = !1;
+    const b = /* @__PURE__ */ new Set();
+    for (let g = 0; g < o.rows; g++)
+      (e > 0 ? !0 : i || t.isRowDirty(g) || p.has(g) || d.has(g) || this.kittyDamagedRows.has(g)) && (b.add(g), g > 0 && b.add(g - 1), g < o.rows - 1 && b.add(g + 1));
+    for (let g = 0; g < o.rows; g++) {
+      if (!b.has(g))
         continue;
-      w = !0;
+      S = !0;
       let v = null;
       if (e > 0)
-        if (f < e && s) {
-          const C = a - Math.floor(e) + f;
+        if (g < e && s) {
+          const C = a - Math.floor(e) + g;
           v = s.getScrollbackLine(C);
         } else {
-          const C = e > 0 ? f - Math.floor(e) : f;
+          const C = e > 0 ? g - Math.floor(e) : g;
           v = t.getLine(C);
         }
       else
-        v = t.getLine(f);
-      v && this.renderLine(v, f, o.cols);
+        v = t.getLine(g);
+      v && this.renderLine(v, g, o.cols);
     }
-    if (this.currentDirectPlacements.length > 0 && w && this.renderKittyImages(), e === 0 && n.visible && this.cursorVisible) {
-      const f = n.style && n.style !== "block" ? n.style : this.cursorStyle;
-      this.renderCursor(n.x, n.y, f);
+    if (this.currentDirectPlacements.length > 0 && S && this.renderKittyImages(), e === 0 && n.visible && this.cursorVisible) {
+      const g = n.style && n.style !== "block" ? n.style : this.cursorStyle;
+      this.renderCursor(n.x, n.y, g);
     }
     s && r > 0 && this.renderScrollbar(e, a, o.rows, r), this.lastCursorPosition = { x: n.x, y: n.y }, t.clearDirty();
   }
@@ -1373,8 +1375,8 @@ class it {
       this.ctx.fillStyle = this.theme.selectionBackground, this.ctx.fillRect(s, r, n, this.metrics.height);
       return;
     }
-    let a = t.bg_r, l = t.bg_g, h = t.bg_b;
-    t.flags & T.INVERSE && (a = t.fg_r, l = t.fg_g, h = t.fg_b), (t.flags & T.INVERSE ? t.fgIsDefault : t.bgIsDefault) || (this.ctx.fillStyle = this.rgbToCSS(a, l, h), this.ctx.fillRect(s, r, n, this.metrics.height));
+    let a = t.bg_r, h = t.bg_g, l = t.bg_b;
+    t.flags & T.INVERSE && (a = t.fg_r, h = t.fg_g, l = t.fg_b), (t.flags & T.INVERSE ? t.fgIsDefault : t.bgIsDefault) || (this.ctx.fillStyle = this.rgbToCSS(a, h, l), this.ctx.fillRect(s, r, n, this.metrics.height));
   }
   /**
    * Render a cell's text and decorations (Pass 2 of two-pass rendering)
@@ -1386,23 +1388,23 @@ class it {
     if (t.codepoint === et && this.renderPlaceholderCell(t, i, e) || t.flags & T.INVISIBLE || (t.codepoint === 0 || t.codepoint === 32) && t.grapheme_len === 0 && !(t.flags & (T.UNDERLINE | T.STRIKETHROUGH)) && !t.hyperlink_id)
       return;
     const a = this.isInSelection(i, e);
-    let l = "";
-    t.flags & T.ITALIC && (l += "italic "), t.flags & T.BOLD && (l += "bold "), this.ctx.font = this.buildFontString(l);
-    let h = t.fg_r, u = t.fg_g, d = t.fg_b;
-    if (t.flags & T.INVERSE && (h = t.bg_r, u = t.bg_g, d = t.bg_b), s)
+    let h = "";
+    t.flags & T.ITALIC && (h += "italic "), t.flags & T.BOLD && (h += "bold "), this.ctx.font = this.buildFontString(h);
+    let l = t.fg_r, u = t.fg_g, m = t.fg_b;
+    if (t.flags & T.INVERSE && (l = t.bg_r, u = t.bg_g, m = t.bg_b), s)
       this.ctx.fillStyle = s;
     else if (a)
       this.ctx.fillStyle = this.theme.selectionForeground;
     else {
       const b = t.flags & T.INVERSE ? t.bgIsDefault : t.fgIsDefault;
-      this.ctx.fillStyle = b ? this.theme.foreground : this.rgbToCSS(h, u, d);
+      this.ctx.fillStyle = b ? this.theme.foreground : this.rgbToCSS(l, u, m);
     }
     t.flags & T.FAINT && (this.ctx.globalAlpha = 0.5);
-    const p = r, m = n + this.metrics.baseline;
-    let g;
-    t.grapheme_len > 0 && ((S = this.currentBuffer) != null && S.getGraphemeString) ? g = this.currentBuffer.getGraphemeString(e, i) : g = String.fromCodePoint(t.codepoint || 32);
+    const p = r, d = n + this.metrics.baseline;
+    let f;
+    t.grapheme_len > 0 && ((S = this.currentBuffer) != null && S.getGraphemeString) ? f = this.currentBuffer.getGraphemeString(e, i) : f = String.fromCodePoint(t.codepoint || 32);
     const w = t.codepoint || 32;
-    if (this.renderBlockChar(w, r, n, o) || this.renderPowerlineGlyph(w, r, n, o) || this.ctx.fillText(g, p, m), t.flags & T.FAINT && (this.ctx.globalAlpha = 1), t.flags & T.UNDERLINE) {
+    if (this.renderBlockChar(w, r, n, o) || this.renderPowerlineGlyph(w, r, n, o) || this.ctx.fillText(f, p, d), t.flags & T.FAINT && (this.ctx.globalAlpha = 1), t.flags & T.UNDERLINE) {
       const b = n + this.metrics.baseline + 2;
       this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, b), this.ctx.lineTo(r + o, b), this.ctx.stroke();
     }
@@ -1411,14 +1413,14 @@ class it {
       this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, b), this.ctx.lineTo(r + o, b), this.ctx.stroke();
     }
     if (t.hyperlink_id > 0 && t.hyperlink_id === this.hoveredHyperlinkId) {
-      const f = n + this.metrics.baseline + 2;
-      this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, f), this.ctx.lineTo(r + o, f), this.ctx.stroke();
+      const x = n + this.metrics.baseline + 2;
+      this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, x), this.ctx.lineTo(r + o, x), this.ctx.stroke();
     }
     if (this.hoveredLinkRange) {
       const b = this.hoveredLinkRange;
       if (e === b.startY && i >= b.startX && (e < b.endY || i <= b.endX) || e > b.startY && e < b.endY || e === b.endY && i <= b.endX && (e > b.startY || i >= b.startX)) {
-        const v = n + this.metrics.baseline + 2;
-        this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, v), this.ctx.lineTo(r + o, v), this.ctx.stroke();
+        const g = n + this.metrics.baseline + 2;
+        this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, g), this.ctx.lineTo(r + o, g), this.ctx.stroke();
       }
     }
   }
@@ -1555,8 +1557,8 @@ class it {
     var n;
     this.kittyVirtualPlacements.clear(), this.currentDirectPlacements = [], this.kittyDamagedRows.clear(), this.currentKittyGraphics = null;
     const e = /* @__PURE__ */ new Map(), s = this.metrics.height, r = (o, a) => {
-      const l = Math.max(0, Math.floor(o)), h = Math.min(i, Math.ceil(o + a / s));
-      for (let u = l; u < h; u++)
+      const h = Math.max(0, Math.floor(o)), l = Math.min(i, Math.ceil(o + a / s));
+      for (let u = h; u < l; u++)
         this.kittyDamagedRows.add(u);
     };
     if (t.getKittyGraphics && t.iterPlacements) {
@@ -1569,7 +1571,7 @@ class it {
             continue;
           }
           this.currentDirectPlacements.push(a);
-          const l = (n = t.getKittyImagePixels) == null ? void 0 : n.call(t, o, a.imageId), h = {
+          const h = (n = t.getKittyImagePixels) == null ? void 0 : n.call(t, o, a.imageId), l = {
             viewportCol: a.viewportCol,
             viewportRow: a.viewportRow,
             pixelWidth: a.pixelWidth,
@@ -1578,15 +1580,15 @@ class it {
             sourceY: a.sourceY,
             sourceWidth: a.sourceWidth,
             sourceHeight: a.sourceHeight,
-            imgWidth: (l == null ? void 0 : l.width) ?? 0,
-            imgHeight: (l == null ? void 0 : l.height) ?? 0,
-            imgFormat: (l == null ? void 0 : l.format) ?? 0,
-            dataPtr: (l == null ? void 0 : l.data.byteOffset) ?? 0,
-            dataLen: (l == null ? void 0 : l.data.length) ?? 0
+            imgWidth: (h == null ? void 0 : h.width) ?? 0,
+            imgHeight: (h == null ? void 0 : h.height) ?? 0,
+            imgFormat: (h == null ? void 0 : h.format) ?? 0,
+            dataPtr: (h == null ? void 0 : h.data.byteOffset) ?? 0,
+            dataLen: (h == null ? void 0 : h.data.length) ?? 0
           };
-          e.set(a.imageId, h);
+          e.set(a.imageId, l);
           const u = this.lastKittyDirectSigs.get(a.imageId);
-          (!u || u.viewportCol !== h.viewportCol || u.viewportRow !== h.viewportRow || u.pixelWidth !== h.pixelWidth || u.pixelHeight !== h.pixelHeight || u.sourceX !== h.sourceX || u.sourceY !== h.sourceY || u.sourceWidth !== h.sourceWidth || u.sourceHeight !== h.sourceHeight || u.imgWidth !== h.imgWidth || u.imgHeight !== h.imgHeight || u.imgFormat !== h.imgFormat || u.dataPtr !== h.dataPtr || u.dataLen !== h.dataLen) && (r(h.viewportRow, h.pixelHeight), u && r(u.viewportRow, u.pixelHeight));
+          (!u || u.viewportCol !== l.viewportCol || u.viewportRow !== l.viewportRow || u.pixelWidth !== l.pixelWidth || u.pixelHeight !== l.pixelHeight || u.sourceX !== l.sourceX || u.sourceY !== l.sourceY || u.sourceWidth !== l.sourceWidth || u.sourceHeight !== l.sourceHeight || u.imgWidth !== l.imgWidth || u.imgHeight !== l.imgHeight || u.imgFormat !== l.imgFormat || u.dataPtr !== l.dataPtr || u.dataLen !== l.dataLen) && (r(l.viewportRow, l.pixelHeight), u && r(u.viewportRow, u.pixelHeight));
         }
       }
     }
@@ -1641,43 +1643,43 @@ class it {
     if (t === 9600)
       return this.ctx.fillRect(i, e, r, Math.round(n / 2)), !0;
     if (t >= 9601 && t <= 9608) {
-      const g = t - 9600, w = Math.round(n * g / 8);
+      const f = t - 9600, w = Math.round(n * f / 8);
       return this.ctx.fillRect(i, e + n - w, r, w), !0;
     }
     if (t >= 9609 && t <= 9615) {
-      const g = 9616 - t, w = Math.round(r * g / 8);
+      const f = 9616 - t, w = Math.round(r * f / 8);
       return this.ctx.fillRect(i, e, w, n), !0;
     }
     if (t === 9616) {
-      const g = Math.round(r / 2);
-      return this.ctx.fillRect(i + g, e, r - g, n), !0;
+      const f = Math.round(r / 2);
+      return this.ctx.fillRect(i + f, e, r - f, n), !0;
     }
     if (t >= 9617 && t <= 9619) {
-      const g = [0.25, 0.5, 0.75][t - 9617], w = this.ctx.globalAlpha;
-      return this.ctx.globalAlpha = w * g, this.ctx.fillRect(i, e, r, n), this.ctx.globalAlpha = w, !0;
+      const f = [0.25, 0.5, 0.75][t - 9617], w = this.ctx.globalAlpha;
+      return this.ctx.globalAlpha = w * f, this.ctx.fillRect(i, e, r, n), this.ctx.globalAlpha = w, !0;
     }
     if (t === 9620)
       return this.ctx.fillRect(i, e, r, Math.round(n / 8)), !0;
     if (t === 9621) {
-      const g = Math.round(r * 7 / 8);
-      return this.ctx.fillRect(i + g, e, r - g, n), !0;
+      const f = Math.round(r * 7 / 8);
+      return this.ctx.fillRect(i + f, e, r - f, n), !0;
     }
-    const o = 8, a = 4, l = 2, h = 1, d = {
-      9622: l,
-      9623: h,
+    const o = 8, a = 4, h = 2, l = 1, m = {
+      9622: h,
+      9623: l,
       9624: o,
-      9625: o | l | h,
-      9626: o | h,
-      9627: o | a | l,
-      9628: o | a | h,
+      9625: o | h | l,
+      9626: o | l,
+      9627: o | a | h,
+      9628: o | a | l,
       9629: a,
-      9630: a | l,
-      9631: a | l | h
+      9630: a | h,
+      9631: a | h | l
     }[t];
-    if (d === void 0)
+    if (m === void 0)
       return !1;
-    const p = Math.round(r / 2), m = Math.round(n / 2);
-    return d & o && this.ctx.fillRect(i, e, p, m), d & a && this.ctx.fillRect(i + p, e, r - p, m), d & l && this.ctx.fillRect(i, e + m, p, n - m), d & h && this.ctx.fillRect(i + p, e + m, r - p, n - m), !0;
+    const p = Math.round(r / 2), d = Math.round(n / 2);
+    return m & o && this.ctx.fillRect(i, e, p, d), m & a && this.ctx.fillRect(i + p, e, r - p, d), m & h && this.ctx.fillRect(i, e + d, p, n - d), m & l && this.ctx.fillRect(i + p, e + d, r - p, n - d), !0;
   }
   /**
    * Substitute a cell's text rendering with a slice of a kitty graphics
@@ -1695,7 +1697,7 @@ class it {
    * matching virtual placement, or malformed diacritics).
    */
   renderPlaceholderCell(t, i, e) {
-    var C;
+    var v;
     const s = this.currentRenderBuffer, r = this.currentKittyGraphics;
     if (!s || r === null || !s.getGrapheme)
       return !1;
@@ -1705,33 +1707,33 @@ class it {
     const o = A(n[1]), a = A(n[2]);
     if (o < 0 || a < 0)
       return !1;
-    const l = t.fg_r << 16 | t.fg_g << 8 | t.fg_b;
-    let h = l;
+    const h = t.fg_r << 16 | t.fg_g << 8 | t.fg_b;
+    let l = h;
     if (n.length >= 4) {
-      const M = A(n[3]);
-      M >= 0 && (h = M << 24 | l);
+      const C = A(n[3]);
+      C >= 0 && (l = C << 24 | h);
     }
-    const u = this.kittyVirtualPlacements.get(h);
+    const u = this.kittyVirtualPlacements.get(l);
     if (!u)
       return !1;
-    const d = (C = s.getKittyImagePixels) == null ? void 0 : C.call(s, r, h);
-    if (!d)
+    const m = (v = s.getKittyImagePixels) == null ? void 0 : v.call(s, r, l);
+    if (!m)
       return !1;
-    const p = this.getOrDecodeKittyImage(s, r, h);
+    const p = this.getOrDecodeKittyImage(s, r, l);
     if (!p)
       return !1;
-    const m = d.width / u.gridCols, g = d.height / u.gridRows, w = a * m, S = o * g, b = i * this.metrics.width, f = e * this.metrics.height, v = this.ctx.imageSmoothingEnabled;
+    const d = m.width / u.gridCols, f = m.height / u.gridRows, w = a * d, S = o * f, b = i * this.metrics.width, x = e * this.metrics.height, g = this.ctx.imageSmoothingEnabled;
     return this.ctx.imageSmoothingEnabled = !1, this.ctx.drawImage(
       p,
       w,
       S,
-      m,
-      g,
-      b,
+      d,
       f,
+      b,
+      x,
       this.metrics.width,
       this.metrics.height
-    ), this.ctx.imageSmoothingEnabled = v, !0;
+    ), this.ctx.imageSmoothingEnabled = g, !0;
   }
   renderKittyImages() {
     const t = this.currentRenderBuffer, i = this.currentKittyGraphics;
@@ -1783,19 +1785,19 @@ class it {
         n.set(r);
         break;
       case D.RGB:
-        for (let l = 0, h = 0; l < r.length; l += 3, h += 4)
-          n[h] = r[l], n[h + 1] = r[l + 1], n[h + 2] = r[l + 2], n[h + 3] = 255;
+        for (let h = 0, l = 0; h < r.length; h += 3, l += 4)
+          n[l] = r[h], n[l + 1] = r[h + 1], n[l + 2] = r[h + 2], n[l + 3] = 255;
         break;
       case D.GRAY:
-        for (let l = 0, h = 0; l < r.length; l++, h += 4) {
-          const u = r[l];
-          n[h] = u, n[h + 1] = u, n[h + 2] = u, n[h + 3] = 255;
+        for (let h = 0, l = 0; h < r.length; h++, l += 4) {
+          const u = r[h];
+          n[l] = u, n[l + 1] = u, n[l + 2] = u, n[l + 3] = 255;
         }
         break;
       case D.GRAY_ALPHA:
-        for (let l = 0, h = 0; l < r.length; l += 2, h += 4) {
-          const u = r[l];
-          n[h] = u, n[h + 1] = u, n[h + 2] = u, n[h + 3] = r[l + 1];
+        for (let h = 0, l = 0; h < r.length; h += 2, l += 4) {
+          const u = r[h];
+          n[l] = u, n[l + 1] = u, n[l + 2] = u, n[l + 3] = r[h + 1];
         }
         break;
       default:
@@ -1816,8 +1818,8 @@ class it {
       case "block":
         this.ctx.fillRect(s, r, this.metrics.width, this.metrics.height);
         {
-          const h = (o = this.currentBuffer) == null ? void 0 : o.getLine(i);
-          h != null && h[t] && (this.ctx.save(), this.ctx.beginPath(), this.ctx.rect(s, r, this.metrics.width, this.metrics.height), this.ctx.clip(), this.renderCellText(h[t], t, i, this.theme.cursorAccent), this.ctx.restore());
+          const l = (o = this.currentBuffer) == null ? void 0 : o.getLine(i);
+          l != null && l[t] && (this.ctx.save(), this.ctx.beginPath(), this.ctx.rect(s, r, this.metrics.width, this.metrics.height), this.ctx.clip(), this.renderCellText(l[t], t, i, this.theme.cursorAccent), this.ctx.restore());
         }
         break;
       case "underline":
@@ -1830,8 +1832,8 @@ class it {
         );
         break;
       case "bar":
-        const l = Math.max(2, Math.floor(this.metrics.width * 0.15));
-        this.ctx.fillRect(s, r, l, this.metrics.height);
+        const h = Math.max(2, Math.floor(this.metrics.width * 0.15));
+        this.ctx.fillRect(s, r, h, this.metrics.height);
         break;
     }
   }
@@ -1863,7 +1865,7 @@ class it {
    * Update theme colors
    */
   setTheme(t) {
-    this.theme = { ...k, ...t }, this.palette = [
+    this.theme = { ...E, ...t }, this.palette = [
       this.theme.black,
       this.theme.red,
       this.theme.green,
@@ -1915,13 +1917,13 @@ class it {
    * @param opacity Opacity level (0-1) for fade in/out effect
    */
   renderScrollbar(t, i, e, s = 1) {
-    const r = this.ctx, n = this.canvas.height / this.devicePixelRatio, o = this.canvas.width / this.devicePixelRatio, a = 8, l = o - a - 4, h = 4, u = n - h * 2;
-    if (r.clearRect(l - 2, 0, a + 6, n), r.fillStyle = this.theme.background, r.fillRect(l - 2, 0, a + 6, n), s <= 0 || i === 0)
+    const r = this.ctx, n = this.canvas.height / this.devicePixelRatio, o = this.canvas.width / this.devicePixelRatio, a = 8, h = o - a - 4, l = 4, u = n - l * 2;
+    if (r.clearRect(h - 2, 0, a + 6, n), r.fillStyle = this.theme.background, r.fillRect(h - 2, 0, a + 6, n), s <= 0 || i === 0)
       return;
-    const d = i + e, p = Math.max(20, e / d * u), m = t / i, g = h + (u - p) * (1 - m);
-    r.fillStyle = `rgba(128, 128, 128, ${0.1 * s})`, r.fillRect(l, h, a, u);
+    const m = i + e, p = Math.max(20, e / m * u), d = t / i, f = l + (u - p) * (1 - d);
+    r.fillStyle = `rgba(128, 128, 128, ${0.1 * s})`, r.fillRect(h, l, a, u);
     const S = t > 0 ? 0.5 : 0.3;
-    r.fillStyle = `rgba(128, 128, 128, ${S * s})`, r.fillRect(l, g, a, p);
+    r.fillStyle = `rgba(128, 128, 128, ${S * s})`, r.fillRect(h, f, a, p);
   }
   getMetrics() {
     return { ...this.metrics };
@@ -1992,7 +1994,7 @@ class it {
 const H = class I {
   // ms between scroll steps
   constructor(t, i, e, s) {
-    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownX = 0, this.mouseDownY = 0, this.dragThresholdMet = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new x(), this.boundMouseUpHandler = null, this.boundDocumentMouseDownHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = t, this.renderer = i, this.wasmTerm = e, this.textarea = s, this.attachEventListeners();
+    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownX = 0, this.mouseDownY = 0, this.dragThresholdMet = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new k(), this.boundMouseUpHandler = null, this.boundDocumentMouseDownHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = t, this.renderer = i, this.wasmTerm = e, this.textarea = s, this.attachEventListeners();
   }
   // pixels from edge to trigger scroll
   /**
@@ -2040,27 +2042,27 @@ const H = class I {
       }
       if (!a)
         continue;
-      let l = -1;
-      const h = o === i ? t : 0, u = o === s ? e : a.length - 1;
-      let d = "";
-      for (let p = h; p <= u; p++) {
-        const m = a[p];
-        if (m && m.codepoint !== 0) {
-          let g;
-          if (m.grapheme_len > 0)
+      let h = -1;
+      const l = o === i ? t : 0, u = o === s ? e : a.length - 1;
+      let m = "";
+      for (let p = l; p <= u; p++) {
+        const d = a[p];
+        if (d && d.codepoint !== 0) {
+          let f;
+          if (d.grapheme_len > 0)
             if (o < r)
-              g = this.wasmTerm.getScrollbackGraphemeString(o, p);
+              f = this.wasmTerm.getScrollbackGraphemeString(o, p);
             else {
               const w = o - r;
-              g = this.wasmTerm.getGraphemeString(w, p);
+              f = this.wasmTerm.getGraphemeString(w, p);
             }
           else
-            g = String.fromCodePoint(m.codepoint);
-          d += g, g.trim() && (l = d.length);
+            f = String.fromCodePoint(d.codepoint);
+          m += f, f.trim() && (h = m.length);
         } else
-          (!m || m.width !== 0) && (d += " ");
+          (!d || d.width !== 0) && (m += " ");
       }
-      l >= 0 ? d = d.substring(0, l) : d = "", n += d, o < s && (n += `
+      h >= 0 ? m = m.substring(0, h) : m = "", n += m, o < s && (n += `
 `);
     }
     return n;
@@ -2216,16 +2218,16 @@ const H = class I {
     }), this.boundDocumentMouseMoveHandler = (i) => {
       if (this.isSelecting) {
         if (!this.dragThresholdMet) {
-          const a = i.clientX - (t.getBoundingClientRect().left + this.mouseDownX), l = i.clientY - (t.getBoundingClientRect().top + this.mouseDownY), h = this.renderer.getMetrics().width * 0.5;
-          if (a * a + l * l < h * h)
+          const a = i.clientX - (t.getBoundingClientRect().left + this.mouseDownX), h = i.clientY - (t.getBoundingClientRect().top + this.mouseDownY), l = this.renderer.getMetrics().width * 0.5;
+          if (a * a + h * h < l * l)
             return;
           this.dragThresholdMet = !0;
         }
         const e = t.getBoundingClientRect(), s = Math.max(e.left, Math.min(i.clientX, e.right)), r = Math.max(e.top, Math.min(i.clientY, e.bottom)), n = s - e.left, o = r - e.top;
         if ((i.clientX < e.left || i.clientX > e.right || i.clientY < e.top || i.clientY > e.bottom) && (i.clientY < e.top ? this.startAutoScroll(-1) : i.clientY > e.bottom ? this.startAutoScroll(1) : this.stopAutoScroll(), this.autoScrollDirection === 0)) {
           this.markCurrentSelectionDirty();
-          const a = this.pixelToCell(n, o), l = this.viewportRowToAbsolute(a.row);
-          this.selectionEnd = { col: a.col, absoluteRow: l }, this.requestRender();
+          const a = this.pixelToCell(n, o), h = this.viewportRowToAbsolute(a.row);
+          this.selectionEnd = { col: a.col, absoluteRow: h }, this.requestRender();
         }
       }
     }, document.addEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseDownHandler = (i) => {
@@ -2382,19 +2384,19 @@ const H = class I {
       if (e < s)
         r = this.wasmTerm.getScrollbackLine(e);
       else {
-        const l = e - s;
-        r = this.wasmTerm.getLine(l);
+        const h = e - s;
+        r = this.wasmTerm.getLine(h);
       }
     } catch {
       return null;
     }
     if (!r)
       return null;
-    const n = (l) => {
-      if (!l || l.codepoint === 0)
+    const n = (h) => {
+      if (!h || h.codepoint === 0)
         return !1;
-      const h = String.fromCodePoint(l.codepoint);
-      return /[\w\-./~@+]/.test(h);
+      const l = String.fromCodePoint(h.codepoint);
+      return /[\w\-./~@+]/.test(l);
     };
     if (!n(r[t]))
       return null;
@@ -2510,7 +2512,7 @@ const V = class z extends G {
       get activeVersion() {
         return "15.1";
       }
-    }, this.selectionChangeEmitter = new x(), this.keyEmitter = new x(), this.renderEmitter = new x(), this.mouseCursorChangeEmitter = new x(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.hidden = !1, this.fullRenderPending = !1, this.currentTheme = { ...k }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
+    }, this.selectionChangeEmitter = new k(), this.keyEmitter = new k(), this.renderEmitter = new k(), this.mouseCursorChangeEmitter = new k(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.hidden = !1, this.fullRenderPending = !1, this.currentTheme = { ...E }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
       if (this.animationFrameId = void 0, this.isDisposed || !this.isOpen || this.hidden)
         return;
       if (this.wasmTerm.getMode(2026, !1)) {
@@ -2563,21 +2565,21 @@ const V = class z extends G {
       if (!this.canvas || !this.renderer || !this.linkDetector || !this.wasmTerm)
         return;
       const s = this.canvas.getBoundingClientRect(), r = Math.floor((e.clientX - s.left) / this.renderer.charWidth), o = Math.floor((e.clientY - s.top) / this.renderer.charHeight), a = this.wasmTerm.getScrollbackLength();
-      let l;
-      const h = this.getViewportY(), u = Math.max(0, Math.floor(h));
+      let h;
+      const l = this.getViewportY(), u = Math.max(0, Math.floor(l));
       if (u > 0)
         if (o < u)
-          l = a - u + o;
+          h = a - u + o;
         else {
           const p = o - u;
-          l = a + p;
+          h = a + p;
         }
       else
-        l = a + o;
-      const d = await this.linkDetector.getLinkAt(r, l);
-      d && (d.activate(e), (e.ctrlKey || e.metaKey) && e.preventDefault());
+        h = a + o;
+      const m = await this.linkDetector.getLinkAt(r, h);
+      m && (m.activate(e), (e.ctrlKey || e.metaKey) && e.preventDefault());
     }, this.handleWheel = (e) => {
-      var r, n, o, a, l, h, u;
+      var r, n, o, a, h, l, u;
       if (e.preventDefault(), e.stopPropagation(), this.customWheelEventHandler && this.customWheelEventHandler(e))
         return;
       if ((r = this.wasmTerm) != null && r.hasMouseTracking()) {
@@ -2586,25 +2588,25 @@ const V = class z extends G {
       }
       if (((o = this.wasmTerm) == null ? void 0 : o.isAlternateScreen()) ?? !1) {
         if ((a = this.wasmTerm) != null && a.hasMouseTracking()) {
-          const m = (l = this.renderer) == null ? void 0 : l.getMetrics(), g = this.canvas;
-          if (m && g) {
-            const w = g.getBoundingClientRect(), S = Math.max(1, Math.floor((e.clientX - w.left) / m.width) + 1), b = Math.max(1, Math.floor((e.clientY - w.top) / m.height) + 1), f = e.deltaY < 0 ? 64 : 65;
-            this.dataEmitter.fire(`\x1B[<${f};${S};${b}M`);
+          const d = (h = this.renderer) == null ? void 0 : h.getMetrics(), f = this.canvas;
+          if (d && f) {
+            const w = f.getBoundingClientRect(), S = Math.max(1, Math.floor((e.clientX - w.left) / d.width) + 1), b = Math.max(1, Math.floor((e.clientY - w.top) / d.height) + 1), x = e.deltaY < 0 ? 64 : 65;
+            this.dataEmitter.fire(`\x1B[<${x};${S};${b}M`);
           }
           return;
         }
-        const d = e.deltaY > 0 ? "down" : "up", p = Math.min(Math.abs(Math.round(e.deltaY / 33)), 5);
-        for (let m = 0; m < p; m++)
-          this.dataEmitter.fire(d === "up" ? "\x1B[A" : "\x1B[B");
+        const m = e.deltaY > 0 ? "down" : "up", p = Math.min(Math.abs(Math.round(e.deltaY / 33)), 5);
+        for (let d = 0; d < p; d++)
+          this.dataEmitter.fire(m === "up" ? "\x1B[A" : "\x1B[B");
       } else {
-        let d;
+        let m;
         if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
-          const p = ((u = (h = this.renderer) == null ? void 0 : h.getMetrics()) == null ? void 0 : u.height) ?? 20;
-          d = e.deltaY / p;
+          const p = ((u = (l = this.renderer) == null ? void 0 : l.getMetrics()) == null ? void 0 : u.height) ?? 20;
+          m = e.deltaY / p;
         } else
-          e.deltaMode === WheelEvent.DOM_DELTA_LINE ? d = e.deltaY : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? d = e.deltaY * this.rows : d = e.deltaY / 33;
-        if (d !== 0) {
-          const p = this.viewportY - d;
+          e.deltaMode === WheelEvent.DOM_DELTA_LINE ? m = e.deltaY : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? m = e.deltaY * this.rows : m = e.deltaY / 33;
+        if (m !== 0) {
+          const p = this.viewportY - m;
           this.smoothScrollTo(p);
         }
       }
@@ -2614,20 +2616,20 @@ const V = class z extends G {
       const s = this.wasmTerm.getScrollbackLength();
       if (s === 0)
         return;
-      const r = this.canvas.getBoundingClientRect(), n = e.clientX - r.left, o = e.clientY - r.top, a = r.width, l = r.height, h = 8, u = a - h - 4, d = 4;
-      if (n >= u && n <= u + h) {
+      const r = this.canvas.getBoundingClientRect(), n = e.clientX - r.left, o = e.clientY - r.top, a = r.width, h = r.height, l = 8, u = a - l - 4, m = 4;
+      if (n >= u && n <= u + l) {
         e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation();
-        const p = l - d * 2, m = this.rows, g = s + m, w = Math.max(20, m / g * p), S = this.viewportY / s, b = d + (p - w) * (1 - S);
+        const p = h - m * 2, d = this.rows, f = s + d, w = Math.max(20, d / f * p), S = this.viewportY / s, b = m + (p - w) * (1 - S);
         if (o >= b && o <= b + w)
           this.isDraggingScrollbar = !0, this.scrollbarDragStart = o, this.scrollbarDragStartViewportY = this.viewportY, this.canvas && (this.canvas.style.userSelect = "none", this.canvas.style.webkitUserSelect = "none");
         else {
-          const v = 1 - (o - d) / p, C = Math.round(v * s);
-          this.scrollToLine(Math.max(0, Math.min(s, C)));
+          const g = 1 - (o - m) / p, v = Math.round(g * s);
+          this.scrollToLine(Math.max(0, Math.min(s, v)));
         }
       }
     }, this.handleMouseUp = () => {
       this.isDraggingScrollbar && (this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.canvas && (this.canvas.style.userSelect = "", this.canvas.style.webkitUserSelect = ""), this.scrollbarVisible && this.getScrollbackLength() > 0 && this.showScrollbar());
-    }, this.currentTheme = { ...k, ...t.theme }, this.bootstrapBuffer = {
+    }, this.currentTheme = { ...E, ...t.theme }, this.bootstrapBuffer = {
       getLine: (e) => {
         var s;
         return this.bootstrapCells && e >= 0 && e < this.bootstrapCells.length ? this.bootstrapCells[e] : ((s = this.wasmTerm) == null ? void 0 : s.getLine(e)) ?? null;
@@ -2687,7 +2689,7 @@ const V = class z extends G {
         case "theme":
           if (this.renderer && this.wasmTerm) {
             const s = i && typeof i == "object" ? i : {}, r = Object.keys(s).length > 0;
-            this.currentTheme = r ? { ...this.currentTheme, ...s } : { ...k }, this.renderer.setTheme(this.currentTheme), this.wasmTerm.setColors(this.buildThemeColorsConfig(this.currentTheme));
+            this.currentTheme = r ? { ...this.currentTheme, ...s } : { ...E }, this.renderer.setTheme(this.currentTheme), this.wasmTerm.setColors(this.buildThemeColorsConfig(this.currentTheme));
           }
           break;
         case "fontSize":
@@ -2851,8 +2853,8 @@ const V = class z extends G {
     const e = this.stripUnimplementedTitleSequences(t), s = this.options.preserveScrollOnWrite === !0, r = s ? this.viewportY : 0, n = s && r > 0 ? this.wasmTerm.getScrollbackLength() : 0;
     if (this.wasmTerm.write(e), this.options.emitTerminalResponses && this.processTerminalResponses(), typeof t == "string" && t.includes("\x07") ? this.bellEmitter.fire() : t instanceof Uint8Array && t.includes(7) && this.bellEmitter.fire(), (o = this.linkDetector) == null || o.invalidateCache(), s) {
       if (r > 0) {
-        const a = this.wasmTerm.getScrollbackLength(), l = a - n, h = Math.max(0, Math.min(r + l, a));
-        h !== r && (this.viewportY = h, this.scrollEmitter.fire(this.viewportY), a > 0 && this.showScrollbar());
+        const a = this.wasmTerm.getScrollbackLength(), h = a - n, l = Math.max(0, Math.min(r + h, a));
+        l !== r && (this.viewportY = l, this.scrollEmitter.fire(this.viewportY), a > 0 && this.showScrollbar());
       }
     } else
       this.viewportY !== 0 && this.scrollToBottom();
@@ -3092,7 +3094,7 @@ const V = class z extends G {
     }
   }
   armBootstrapBlank() {
-    const t = { ...k, ...this.options.theme };
+    const t = { ...E, ...this.options.theme };
     this.bootstrapCells = rt(this.cols, this.rows, {
       foreground: t.foreground,
       background: t.background
@@ -3154,52 +3156,52 @@ const V = class z extends G {
       return;
     const i = this.canvas.getBoundingClientRect(), e = Math.floor((t.clientX - i.left) / this.renderer.charWidth), r = Math.floor((t.clientY - i.top) / this.renderer.charHeight);
     let n = 0, o = null;
-    const a = this.getViewportY(), l = Math.max(0, Math.floor(a));
-    if (l > 0) {
-      const g = this.wasmTerm.getScrollbackLength();
-      if (r < l) {
-        const w = g - l + r;
+    const a = this.getViewportY(), h = Math.max(0, Math.floor(a));
+    if (h > 0) {
+      const f = this.wasmTerm.getScrollbackLength();
+      if (r < h) {
+        const w = f - h + r;
         o = this.wasmTerm.getScrollbackLine(w);
       } else {
-        const w = r - l;
+        const w = r - h;
         o = this.wasmTerm.getLine(w);
       }
     } else
       o = this.wasmTerm.getLine(r);
     o && e >= 0 && e < o.length && (n = o[e].hyperlink_id);
-    const h = this.renderer.hoveredHyperlinkId || 0;
-    n !== h && this.renderer.setHoveredHyperlinkId(n);
+    const l = this.renderer.hoveredHyperlinkId || 0;
+    n !== l && this.renderer.setHoveredHyperlinkId(n);
     const u = this.wasmTerm.getScrollbackLength();
-    let d;
-    const p = this.getViewportY(), m = Math.max(0, Math.floor(p));
-    if (m > 0)
-      if (r < m)
-        d = u - m + r;
+    let m;
+    const p = this.getViewportY(), d = Math.max(0, Math.floor(p));
+    if (d > 0)
+      if (r < d)
+        m = u - d + r;
       else {
-        const g = r - m;
-        d = u + g;
+        const f = r - d;
+        m = u + f;
       }
     else
-      d = u + r;
-    this.linkDetector.getLinkAt(e, d).then((g) => {
-      var w, S, b, f;
-      if (g !== this.currentHoveredLink) {
-        (S = (w = this.currentHoveredLink) == null ? void 0 : w.hover) == null || S.call(w, !1), this.currentHoveredLink = g, (b = g == null ? void 0 : g.hover) == null || b.call(g, !0);
-        const v = g ? "pointer" : "text";
-        if (this.element && (this.element.style.cursor = v), this.canvas && (this.canvas.style.cursor = v), this.renderer)
-          if (g) {
-            const C = ((f = this.wasmTerm) == null ? void 0 : f.getScrollbackLength()) || 0, M = this.getViewportY(), O = Math.max(0, Math.floor(M)), F = g.range.start.y - C + O, K = g.range.end.y - C + O;
+      m = u + r;
+    this.linkDetector.getLinkAt(e, m).then((f) => {
+      var w, S, b, x;
+      if (f !== this.currentHoveredLink) {
+        (S = (w = this.currentHoveredLink) == null ? void 0 : w.hover) == null || S.call(w, !1), this.currentHoveredLink = f, (b = f == null ? void 0 : f.hover) == null || b.call(f, !0);
+        const g = f ? "pointer" : "text";
+        if (this.element && (this.element.style.cursor = g), this.canvas && (this.canvas.style.cursor = g), this.renderer)
+          if (f) {
+            const v = ((x = this.wasmTerm) == null ? void 0 : x.getScrollbackLength()) || 0, C = this.getViewportY(), O = Math.max(0, Math.floor(C)), F = f.range.start.y - v + O, K = f.range.end.y - v + O;
             F < this.rows && K >= 0 ? this.renderer.setHoveredLinkRange({
-              startX: g.range.start.x,
+              startX: f.range.start.x,
               startY: Math.max(0, F),
-              endX: g.range.end.x,
+              endX: f.range.end.x,
               endY: Math.min(this.rows - 1, K)
             }) : this.renderer.setHoveredLinkRange(null);
           } else
             this.renderer.setHoveredLinkRange(null);
       }
-    }).catch((g) => {
-      console.warn("Link detection error:", g);
+    }).catch((f) => {
+      console.warn("Link detection error:", f);
     });
   }
   processScrollbarDrag(t) {
@@ -3208,8 +3210,8 @@ const V = class z extends G {
     const i = this.wasmTerm.getScrollbackLength();
     if (i === 0)
       return;
-    const e = this.canvas.getBoundingClientRect(), r = t.clientY - e.top - this.scrollbarDragStart, a = e.height - 4 * 2, l = this.rows, h = i + l, u = Math.max(20, l / h * a), d = -r / (a - u), p = Math.round(d * i), m = this.scrollbarDragStartViewportY + p;
-    this.scrollToLine(Math.max(0, Math.min(i, m)));
+    const e = this.canvas.getBoundingClientRect(), r = t.clientY - e.top - this.scrollbarDragStart, a = e.height - 4 * 2, h = this.rows, l = i + h, u = Math.max(20, h / l * a), m = -r / (a - u), p = Math.round(m * i), d = this.scrollbarDragStartViewportY + p;
+    this.scrollToLine(Math.max(0, Math.min(i, d)));
   }
 };
 V.SYNC_OUTPUT_TIMEOUT_MS = 500;
@@ -3279,11 +3281,11 @@ class dt {
     const s = this._terminal.element;
     if (typeof s.clientWidth > "u")
       return;
-    const r = window.getComputedStyle(s), n = Number.parseInt(r.getPropertyValue("padding-top")) || 0, o = Number.parseInt(r.getPropertyValue("padding-bottom")) || 0, a = Number.parseInt(r.getPropertyValue("padding-left")) || 0, l = Number.parseInt(r.getPropertyValue("padding-right")) || 0, h = s.clientWidth, u = s.clientHeight;
-    if (h === 0 || u === 0)
+    const r = window.getComputedStyle(s), n = Number.parseInt(r.getPropertyValue("padding-top")) || 0, o = Number.parseInt(r.getPropertyValue("padding-bottom")) || 0, a = Number.parseInt(r.getPropertyValue("padding-left")) || 0, h = Number.parseInt(r.getPropertyValue("padding-right")) || 0, l = s.clientWidth, u = s.clientHeight;
+    if (l === 0 || u === 0)
       return;
-    const d = h - a - l - at, p = u - n - o, m = Math.max(nt, Math.floor(d / e.width)), g = Math.max(ot, Math.floor(p / e.height));
-    return { cols: m, rows: g };
+    const m = l - a - h - at, p = u - n - o, d = Math.max(nt, Math.floor(m / e.width)), f = Math.max(ot, Math.floor(p / e.height));
+    return { cols: d, rows: f };
   }
   /**
    * Observe the terminal's container for resize events
@@ -3305,7 +3307,7 @@ class dt {
 }
 class mt {
   constructor() {
-    this._pasteListener = null, this._emitter = new x(), this.onImagePaste = this._emitter.event;
+    this._pasteListener = null, this._emitter = new k(), this.onImagePaste = this._emitter.event;
   }
   /**
    * Activate the addon (called by Terminal.loadAddon)
@@ -3334,9 +3336,9 @@ class mt {
               n.onload = () => {
                 const a = n.result.split(",")[1];
                 if (a) {
-                  const l = r.type.split("/")[1] || "png";
+                  const h = r.type.split("/")[1] || "png";
                   this._emitter.fire({
-                    name: `clipboard_${Date.now()}.${l}`,
+                    name: `clipboard_${Date.now()}.${h}`,
                     dataBase64: a
                   });
                 }
@@ -3376,7 +3378,7 @@ export {
   it as CanvasRenderer,
   T as CellFlags,
   wt as DirtyState,
-  x as EventEmitter,
+  k as EventEmitter,
   dt as FitAddon,
   q as Ghostty,
   bt as GhosttyTerminal,
@@ -3387,7 +3389,7 @@ export {
   vt as KeyEncoder,
   _ as KeyEncoderOption,
   X as LinkDetector,
-  E as Mods,
+  R as Mods,
   J as OSC8LinkProvider,
   st as SelectionManager,
   ut as Terminal,

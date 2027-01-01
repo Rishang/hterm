@@ -21,21 +21,17 @@
 
   const results = $derived(fuzzyFilter(allFiles, query.trim(), 50));
 
-  /** The running refresh. Closing the palette stops it, so a big project's list
-   * doesn't keep sharing the link with the terminal. @type {AbortController|null} */
-  let refreshing = null;
-
-  async function refresh() {
-    const request = refreshing = new AbortController();
+  /** @param {AbortSignal} signal */
+  async function refresh(signal) {
     // Only block the UI with "Indexing…" on the very first load; otherwise refresh silently.
     loading = allFiles.length === 0;
     loadError = "";
     try {
-      allFiles = await fetchFileList(basePath, request.signal);
+      allFiles = await fetchFileList(basePath, signal);
     } catch (e) {
-      if (!request.signal.aborted) loadError = String(e instanceof Error ? e.message : e);
+      if (!signal.aborted) loadError = String(e instanceof Error ? e.message : e);
     } finally {
-      if (refreshing === request) loading = false;
+      if (!signal.aborted) loading = false;
     }
   }
 
@@ -47,14 +43,16 @@
   // write to `allFiles` cannot retrigger this effect (which would loop fetches forever).
   $effect(() => {
     if (!open) return;
+    const request = new AbortController();
     untrack(() => {
       prevFocused = document.activeElement;
       query = "";
       selected = 0;
       queueMicrotask(() => { inputEl?.focus(); inputEl?.select(); });
-      refresh();
+      refresh(request.signal);
     });
-    return () => refreshing?.abort();
+    // A big project's list shouldn't keep sharing the link with the terminal.
+    return () => request.abort();
   });
 
   // Keep the selection in range as results change (guarded so it never writes an equal value).

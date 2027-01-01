@@ -562,16 +562,9 @@ async fn serve_index(
 const INDEX_CSP: &str =
     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 
-async fn serve_asset(
-    headers: HeaderMap,
-    axum::extract::Path(path): axum::extract::Path<String>,
-) -> axum::response::Response {
-    // The UI build writes a .gz next to every file worth compressing.
-    let accepts_gzip = headers
-        .get(axum::http::header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|e| e.trim() == "gzip"));
-    let gzipped = if accepts_gzip { Assets::get(&format!("{path}.gz")) } else { None };
+async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> axum::response::Response {
+    // The UI build keeps only a .gz of every file worth compressing; all browsers accept it.
+    let gzipped = Assets::get(&format!("{path}.gz"));
     let encoding = gzipped.is_some().then_some([(axum::http::header::CONTENT_ENCODING, "gzip")]);
     match gzipped.or_else(|| Assets::get(&path)) {
         Some(content) => {
@@ -581,11 +574,7 @@ async fn serve_asset(
             // manifest) must revalidate.
             let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
             (
-                [
-                    (axum::http::header::CONTENT_TYPE, mime.as_ref()),
-                    (axum::http::header::CACHE_CONTROL, cache),
-                    (axum::http::header::VARY, "accept-encoding"),
-                ],
+                [(axum::http::header::CONTENT_TYPE, mime.as_ref()), (axum::http::header::CACHE_CONTROL, cache)],
                 encoding,
                 content.data,
             )

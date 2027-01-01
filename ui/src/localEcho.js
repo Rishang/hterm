@@ -152,7 +152,7 @@ class LocalEcho {
     return Math.max(1000, 3 * this.rtt);
   }
 
-  /** When to `check` next (a `performance.now()` time), or null for not
+  /** When to `validate` and draw again (a `performance.now()` time), or null for not
    * before the next output or key. */
   nextCheck(now = performance.now()) {
     const oldest = this.predictions[0];
@@ -160,22 +160,17 @@ class LocalEcho {
     return [oldest.sentAt + SPIKE_MS, oldest.sentAt + this.timeoutMs].find((at) => at > now) ?? null;
   }
 
-  /** Time passed without output: start showing guesses in a latency spike,
-   * and drop those whose echo never came. */
-  check(now = performance.now()) {
-    const oldest = this.predictions[0];
+  /** Whether guesses are drawn at all (they are always tracked, to measure RTT).
+   * A guess that has waited long is a latency spike: show guesses for a while. */
+  isShowing() {
+    const now = performance.now(), oldest = this.predictions[0];
     if (oldest && now - oldest.sentAt >= SPIKE_MS) this.spikeUntil = now + SPIKE_SHOW_MS;
-    this.validate(now);
-  }
-
-  /** Whether guesses are drawn at all (they are always tracked, to measure RTT). */
-  get showing() {
-    return this.mode === "on" || (this.mode === "auto" && (this.rtt >= LOCAL_ECHO_AUTO_MS || performance.now() < this.spikeUntil));
+    return this.mode === "on" || (this.mode === "auto" && (this.rtt >= LOCAL_ECHO_AUTO_MS || now < this.spikeUntil));
   }
 
   /** Predictions to draw now: always a prefix, since older epochs come first. */
   visible() {
-    if (!this.showing || this.hidden) return [];
+    if (!this.isShowing() || this.hidden) return [];
     return this.predictions.filter((p) => p.epoch <= this.confirmedEpoch);
   }
 
@@ -196,11 +191,8 @@ class LocalEcho {
       this.unguessed();
       return;
     }
-    if (data === "\x7f") {
-      const last = this.predictions.at(-1);
-      if (last?.epoch === this.epoch && !last.erase) { this.predictions.pop(); return; }
-      if (this.erase(now)) return;
-    }
+    // Also over a guess still pending: both keys were sent, so both are echoed.
+    if (data === "\x7f" && this.erase(now)) return;
     const chars = [...data];
     const typing = chars.length <= MAX_INPUT_CHARS && chars.every(charCells);
     if (!typing || !this.canPredict()) {
@@ -332,20 +324,19 @@ class LocalEcho {
     if (this.screen) {
       // How a program wraps at the edge of its pane isn't known: don't guess.
       if (col + width >= this.edge(row, col)) return false;
-      this.predictions.push({ ch, width, row, col, wrapped, erase: false, was: this.charAt(row, col), ...this.stamp(now, seq) });
-      return true;
+    } else {
+      if (col + width > this.term.cols) {
+        // Wrapping on the bottom row scrolls the screen, and an insert would
+        // push the tail across rows: don't guess either.
+        if (this.midLine || row >= this.term.rows - 1) return false;
+        row++;
+        col = 0;
+        wrapped = true;
+      }
+      // Inserting shifts the tail right; a full row would wrap it.
+      if (this.midLine && this.cellAt(row, this.term.cols - 1)?.getChars()) return false;
     }
-    if (col + width > this.term.cols) {
-      // Wrapping on the bottom row scrolls the screen, and an insert would
-      // push the tail across rows: don't guess either.
-      if (this.midLine || row >= this.term.rows - 1) return false;
-      row++;
-      col = 0;
-      wrapped = true;
-    }
-    // Inserting shifts the tail right; a full row would wrap it.
-    if (this.midLine && this.cellAt(row, this.term.cols - 1)?.getChars()) return false;
-    this.predictions.push({ ch, width, row, col, wrapped, erase: false, was: "", ...this.stamp(now, seq) });
+    this.predictions.push({ ch, width, row, col, wrapped, erase: false, was: this.charAt(row, col), ...this.stamp(now, seq) });
     return true;
   }
 
@@ -360,6 +351,8 @@ class LocalEcho {
     const cursor = this.cursor();
     const row = last ? last.row : cursor.row;
     const col = (last ? end(last) : cursor.col) - 1;
+    // A pending guess has no cell on the screen yet.
+    if (last && !last.erase && last.width !== 1) return false;
     if (row !== this.input.row || col < this.input.col || this.cellAt(row, col)?.getWidth() !== 1) return false;
     if (this.screen && this.tail(row, last ? end(last) : cursor.col).length) return false;
     this.predictions.push({ ch: " ", width: 1, row, col, wrapped: false, erase: true, was: this.charAt(row, col), ...this.stamp(now) });
@@ -525,7 +518,7 @@ class LocalEcho {
       const late = this.expired(p, now);
       if (!cursor) { if (late) this.fail(true); break; }
       if (cursor.row !== p.row && !this.follow(cursor)) {
-        if (late || this.acked >= p.seq) this.fail(late);
+        if (this.acked >= p.seq) this.fail(late);
         break;
       }
       const ch = this.charAt(p.row, p.col), { col } = cursor;
@@ -585,17 +578,17 @@ class LocalEcho {
     const [first] = this.predictions, last = this.predictions.at(-1);
     // Placed on an old screen, and hidden: it is placed again once the
     // server has answered the key before it.
-    if (first?.blind && !this.settled() && !late) return;
-    if (first && !first.blind) this.promptTrust = false;
+    if (first.blind && !this.settled() && !late) return;
+    if (!first.blind) this.promptTrust = false;
     this.input = null;
-    if (this.screen && first && !late) {
+    if (this.screen && !late) {
       this.unguessedSeq = Math.max(this.unguessedSeq, first.seq);
       this.replace();
       return;
     }
     this.predictions = [];
     this.epoch++;
-    this.unguessedSeq = Math.max(this.unguessedSeq, last?.seq ?? this.sent);
+    this.unguessedSeq = Math.max(this.unguessedSeq, last.seq);
   }
 
   /** Cells for the overlay: the visible guesses, styled like the word they
@@ -610,7 +603,7 @@ class LocalEcho {
       cells.delete(key);
       cells.set(key, cell);
     };
-    const blank = (row, col) => put({ ch: " ", row, col, width: 1, guess: false, fg: null, bold: false, bg: null });
+    const blank = (row, col, bg = null) => put({ ch: " ", row, col, width: 1, guess: false, fg: null, bold: false, bg });
     const typed = guesses.filter((p) => !p.erase);
     const first = typed[0];
     const left = first?.col > 0 ? this.cellAt(first.row, first.col - 1) : null;
@@ -622,7 +615,7 @@ class LocalEcho {
       else put({ ch: p.ch, row: p.row, col: p.col, width: p.width, guess: true, ...(p.ch === " " ? { fg: null, bold: false, bg: style.bg } : style) });
     }
     const last = guesses.at(-1);
-    if (this.screen) return this.screenLayout(cells, put, style.bg);
+    if (this.screen) return this.screenLayout(guesses, cells, put, blank, style.bg);
     if (typed.length < guesses.length) {
       // The real cursor is past the erased cells: hide it too.
       const buf = this.term.buffer.active;
@@ -651,15 +644,15 @@ class LocalEcho {
 
   /** The rest of `layout` on a program's own screen: text after the cursor
    * moves right as far as its pane allows, and a grayed-out hint disappears. */
-  screenLayout(cells, put, bg) {
-    const guesses = this.visible(), last = guesses.at(-1), row = last.row;
+  screenLayout(guesses, cells, put, blank, bg) {
+    const last = guesses.at(-1), row = last.row;
     const cursor = this.cursor();
     const from = cursor?.row === row ? cursor.col : guesses[0].col;
     const tail = this.tail(row, from), edge = this.edge(row, from), shift = end(last) - from;
     const hint = tail.slice(cursor?.drawn ? 1 : 0).some((c) => c?.isFaint?.());
     for (let i = 0; i < tail.length; i++) {
       const col = from + i;
-      if (col >= end(last) && (hint || i < shift)) put({ ch: " ", row, col, width: 1, guess: false, fg: null, bold: false, bg });
+      if (col >= end(last) && (hint || i < shift)) blank(row, col, bg);
     }
     if (!hint && shift > 0) {
       for (let i = 0; i < tail.length && from + i + shift < edge; i++) {
@@ -669,7 +662,7 @@ class LocalEcho {
     }
     // The cursor the screen still shows is behind the guesses: hide it.
     const shown = cursor?.row === row ? cursor.col : -1;
-    if (shown >= 0 && shown !== end(last) && !cells.has(`${row},${shown}`)) put({ ch: " ", row, col: shown, width: 1, guess: false, fg: null, bold: false, bg });
+    if (shown >= 0 && shown !== end(last) && !cells.has(`${row},${shown}`)) blank(row, shown, bg);
     return { cells: [...cells.values()], cursor: { row, col: end(last), drawn: !!cursor?.drawn } };
   }
 }

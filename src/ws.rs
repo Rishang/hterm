@@ -555,8 +555,9 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
                 }
             },
 
-            // ── Echo acknowledgement: after any output read above (biased) ──
-            _ = time::sleep_until(ack_due.unwrap_or_else(time::Instant::now)), if ack_due.is_some() => {
+            // ── Echo acknowledgement: after any output read above (biased), so
+            // not while the window leaves output unread ──
+            _ = time::sleep_until(ack_due.unwrap_or_else(time::Instant::now)), if window_open && ack_due.is_some() => {
                 input.echo.ack_due();
                 let msg = input.echo.frame(session.hides_input());
                 if send(msg, &out_tx, &session, &mut input).await { break; }
@@ -595,9 +596,6 @@ async fn flush_coalesce(
     session: &PtySession,
     input: &mut Input,
 ) -> bool {
-    if coalesce.len() <= 1 {
-        return false;
-    }
     let payload = coalesce.split().freeze();
     input.sent = input.sent.wrapping_add(payload.len() as u32 - 1);
     coalesce.reserve(MAX_COALESCE_SIZE + 1);
@@ -882,7 +880,12 @@ mod tests {
             assert!((limit..limit + 2 * MAX_COALESCE_SIZE as u32).contains(&total), "round {round}: {total} bytes");
             drawn_tx.send_replace(Some(OUTPUT_WINDOW));
         }
-        // Input isn't held back by it.
+        // Input isn't held back by it, but its acknowledgement waits its turn.
+        cmd_tx.send(Bytes::from_static(b"x")).await.unwrap();
+        assert!(
+            time::timeout(Duration::from_millis(300), out_rx.recv()).await.is_err(),
+            "acknowledged ahead of output"
+        );
         cmd_tx.send(Bytes::from_static(b"\x03")).await.unwrap();
         drawn_tx.send_replace(Some(total));
         let ended = time::timeout(Duration::from_secs(5), async {

@@ -31,8 +31,6 @@
    * a tunnel ahead of a keystroke's echo. */
   const OUTPUT_ACK_BYTES = 32 * 1024;
   const INTERACTIVE_OUTPUT_BYTES = 8 * 1024;
-  const MAX_MERGED_OUTPUT_BYTES = 256 * 1024;
-  const MAX_PENDING_OUTPUT_BYTES = 512 * 1024;
   // Each connection gets a fresh shell, but the browser terminal keeps whatever modes the
   // previous program left on. Without this, a TUI that was running when the socket dropped
   // leaves mouse tracking / kitty keys enabled and the new shell prints the reports as text.
@@ -86,7 +84,6 @@
   let writable = false;
   /** @type {Uint8Array[]} */
   let pendingOutput = [];
-  let pendingOutputBytes = 0;
   /** Output bytes of this connection written to the terminal, and as last reported. */
   let drawnBytes = 0, reportedBytes = 0;
   /** When the oldest queued output chunk arrived. */
@@ -699,8 +696,7 @@
     if (rafs.flush !== null) return;
     rafs.flush = requestAnimationFrame(() => {
       flushOutput();
-      // Otherwise it would be drawn a frame later.
-      if (!disposed) term?.renderNow();
+      term?.renderNow(); // otherwise it would be drawn a frame later
     });
   }
 
@@ -746,7 +742,7 @@
     const next = echoPredictor?.nextCheck();
     if (next == null) { clearTimer("echoTimeout"); return; }
     setTimer("echoTimeout", () => {
-      echoPredictor?.check();
+      echoPredictor?.validate();
       refreshEchoOverlay();
     }, Math.max(0, next - performance.now()) + 5);
   }
@@ -802,13 +798,13 @@
   function flushOutput() {
     rafs.flush = null;
     if (disposed) return;
-    const chunks = pendingOutput, total = pendingOutputBytes, receivedAt = pendingSince;
+    const chunks = pendingOutput, receivedAt = pendingSince;
     if (!chunks.length || !term) return;
-    pendingOutput = []; pendingOutputBytes = 0;
+    pendingOutput = [];
+    const total = chunks.reduce((n, c) => n + c.length, 0);
     outputDrawn(total);
-    // Merging avoids per-chunk write overhead, but a huge backlog is cheaper written straight through.
+    // Merging avoids per-chunk write overhead; the server's output window bounds the size.
     if (chunks.length === 1) { writeOutput(chunks[0], receivedAt); return; }
-    if (total > MAX_MERGED_OUTPUT_BYTES) { for (const c of chunks) writeOutput(c, receivedAt); return; }
     const merged = new Uint8Array(total);
     let off = 0;
     for (const c of chunks) { merged.set(c, off); off += c.length; }
@@ -843,22 +839,21 @@
       if (data[0] === MSG_OUTPUT) {
         const output = data.subarray(1);
         // Small idle writes go straight through to keep keystroke echo snappy.
-        if (rafs.flush === null && pendingOutputBytes === 0 && output.length <= INTERACTIVE_OUTPUT_BYTES) {
+        if (rafs.flush === null && output.length <= INTERACTIVE_OUTPUT_BYTES) {
           writeOutput(output);
           outputDrawn(output.length);
           return;
         }
         if (!pendingOutput.length) pendingSince = performance.now();
         pendingOutput.push(output);
-        pendingOutputBytes += output.length;
         // A hidden page gets no animation frames.
-        if (pendingOutputBytes >= MAX_PENDING_OUTPUT_BYTES || document.hidden) flushNow();
+        if (document.hidden) flushNow();
         else scheduleFlush();
       } else if (data[0] === MSG_ERROR) {
         writeOutput(`\r\n\x1b[31m[Error: ${decoder.decode(data.subarray(1))}]\x1b[0m\r\n`);
       } else if (data[0] === MSG_ECHO_ACK && data.length >= 6) {
         // Acknowledges input whose output came first: write any still queued.
-        if (pendingOutput.length) flushNow();
+        flushNow();
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         if (echoPredictor?.onAck(view.getUint32(1), data[5] === 1)) refreshEchoOverlay();
       } else if (data[0] === MSG_CWD) {
@@ -1015,9 +1010,10 @@
       if (window.visualViewport) on(window.visualViewport, "resize", scheduleFit);
       const resizeObserver = new ResizeObserver(scheduleFit);
       resizeObserver.observe(container);
+      // Its cells change size with the screen's scale factor (another screen, zoom).
+      resizeObserver.observe(canvasEl());
       cleanups.push(() => resizeObserver.disconnect());
 
-      startEcho();
       term.onData((d) => {
         if (!sendBinary(MSG_INPUT, d) || !echoPredictor) return;
         if (writingOutput) echoPredictor.onReply();

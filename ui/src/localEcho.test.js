@@ -153,10 +153,10 @@ test("a stalled link doesn't make typed text disappear", () => {
   term.draw(0, "dev$ a");
   echo.validate(50);
   type(echo, "b", 100);
-  echo.check(5000);
+  echo.validate(5000);
   assert.equal(shown(echo), "b", "the server hasn't answered yet");
   echo.onAck(2, false);
-  echo.check(5001);
+  echo.validate(5001);
   assert.equal(shown(echo), "", "answered without an echo");
 });
 
@@ -173,8 +173,11 @@ test("auto: a latency spike on a fast link shows what is waiting", (t) => {
   type(echo, "b", 10);
   assert.equal(shown(echo), "");
   now = echo.nextCheck(10);
-  echo.check(now);
+  echo.validate(now);
   assert.equal(shown(echo), "b");
+  now = 20_000; // still stalled, long after the last timer
+  type(echo, "c", now);
+  assert.equal(shown(echo), "bc");
 });
 
 test("shell: a prompt with a clock is recognized again", () => {
@@ -190,4 +193,23 @@ test("shell: a prompt with a clock is recognized again", () => {
   echo.onAck(2, false);
   type(echo, "b", 200);
   assert.equal(shown(echo), "b");
+});
+
+test("shell: a typo corrected before its echo keeps the later guesses", () => {
+  const term = screen({ type: "normal" }), echo = echoOn(term);
+  term.draw(0, "dev$ ");
+  type(echo, "a", 0);
+  term.draw(0, "dev$ a");
+  echo.validate(50);
+  type(echo, "x\x7fy", 100);
+  term.draw(0, "dev$ ax");
+  echo.validate(150);
+  assert.equal(shown(echo), " y");
+  term.draw(0, "dev$ a ");
+  term.draw(0, "dev$ a");
+  echo.validate(160);
+  assert.equal(shown(echo), "y");
+  term.draw(0, "dev$ ay");
+  echo.validate(170);
+  assert.equal(echo.predictions.length, 0);
 });

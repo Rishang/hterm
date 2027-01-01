@@ -39,7 +39,7 @@ The UI is component-first. `App.svelte` owns tabs, layout, persisted settings, g
 - Route families are `/api/*`, `/ws`, `/mcp/*`, and root/static assets; all are mounted under `base_path`.
 - JSON casing is endpoint-specific. Config/LSP use camelCase serde mapping; filesystem entries use `is_dir`; preserve the existing operation schema rather than imposing a global casing rule.
 - Tool calls use `{ name, arguments }`; results use `{ content: [{ type: "text", text }], isError }`; definitions use `name`, `description`, and `inputSchema`.
-- WebSocket terminal frames begin with input `0`, output `1`, resize `2`, error `3` (browser-rendered), working directory `4` (UTF-8 path, server → client, sent only when the shell's directory changes), echo acknowledgement `5` (server → client), or output acknowledgement `10` (client → server, limits output in flight); resize encodes big-endian `u16` columns/rows. Change browser and server together.
+- WebSocket terminal frames begin with a type byte, documented under `/ws` in `openapi.yaml` (`3` is reserved for errors the browser renders). Change `src/ws.rs`, `TermTab.svelte` and `openapi.yaml` together.
 - For published REST/MCP/LSP behavior, update code, browser caller where applicable, and `openapi.yaml` together.
 
 ## Rust (Rust 2021, Tokio, Axum)
