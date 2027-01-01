@@ -747,20 +747,21 @@ mod tests {
         let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::from_secs(60)));
         let paste = ("x".repeat(99) + "\n").repeat(10 * 1024); // 1 MiB of 100-byte lines
         cmd_tx.send(Bytes::from(paste.clone())).await.unwrap();
-        // The terminal's echo plus cat's copy: at least twice the paste.
+        // Ctrl+D ends `cat`, and with it the session, once it has read all of the paste.
+        cmd_tx.send(Bytes::from_static(b"\x04")).await.unwrap();
         let mut output = 0;
-        let drained = time::timeout(Duration::from_secs(20), async {
-            while output < 2 * paste.len() {
-                match out_rx.recv().await {
-                    Some(Message::Binary(frame)) if frame[0] == MSG_OUTPUT => output += frame.len() - 1,
-                    Some(_) => {}
-                    None => break,
+        let ended = time::timeout(Duration::from_secs(20), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Binary(frame) = msg {
+                    output += if frame[0] == MSG_OUTPUT { frame.len() - 1 } else { 0 };
                 }
             }
         })
         .await;
         pty.abort();
-        assert!(drained.is_ok() && output >= 2 * paste.len(), "session hung after {output} output bytes");
+        assert!(ended.is_ok(), "session hung after {output} output bytes");
+        // At least cat's copy: macOS drops some of the terminal's own echo while output backs up.
+        assert!(output >= paste.len(), "only {output} output bytes");
     }
 
     /// A status frame waiting on a full outbound queue (slow client) must not
