@@ -155,6 +155,26 @@ hterm -W -c admin:pass --ssl --ssl-cert server.crt --ssl-key server.key
 </details>
 
 <details>
+<summary><b>🖼️ Show the terminal in an iframe</b></summary>
+
+Browsers refuse to show hterm inside another site's page unless you list that site:
+
+```bash
+# Let pages on http://localhost:8080 show the terminal (repeat for more sites)
+hterm -W --frame-ancestor http://localhost:8080
+```
+
+```html
+<iframe src="http://127.0.0.1:7681/" allow="clipboard-read; clipboard-write"></iframe>
+```
+
+- Use `http(s)://host[:port]` with a host name or IPv4 address, exactly as in the page's address bar. hterm refuses to start on wildcards, paths and IPv6 addresses.
+- Without `allow`, Ctrl+Shift+V and the menu's Paste do nothing in the frame.
+- In `config.json`, use `"frameAncestors": ["http://localhost:8080"]`.
+- List only sites you trust: a page that frames a writable terminal can trick you into clicking or typing in it.
+</details>
+
+<details>
 <summary><b>🐳 Docker deployment</b></summary>
 
 ```dockerfile
