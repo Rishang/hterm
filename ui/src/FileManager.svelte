@@ -4,8 +4,8 @@
   import { fileIcon, hasImageIcon } from "./fileIcon.js";
   import { placeContextMenu } from "./contextMenu.js";
 
-  /** @type {{ activeTab: string, openFileByPath: Function, visible?: boolean, autoCd?: boolean, terminalCwd?: string, root?: string }} */
-  let { activeTab, openFileByPath, visible = true, autoCd = true, terminalCwd = "", root = $bindable("/") } = $props();
+  /** @type {{ activeTab: string, openFileByPath: Function, onpathmoved?: (from: string, to: string) => void, visible?: boolean, autoCd?: boolean, terminalCwd?: string, root?: string }} */
+  let { activeTab, openFileByPath, onpathmoved = () => {}, visible = true, autoCd = true, terminalCwd = "", root = $bindable("/") } = $props();
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
   const SIDEBAR_ROOT_STORAGE_KEY = "hterm:file-manager-root";
@@ -298,6 +298,7 @@
         body: JSON.stringify({ newPath }),
       });
       if (!res.ok) throw new Error(await res.text());
+      onpathmoved(oldPath, newPath);
       renaming = null;
       await refreshDir(dir, true);
     } catch(e) { crudError = String(e); renaming = null; }
@@ -393,7 +394,10 @@
         }
         if (res.status === 409) clashes.push(item);
         else if (!res.ok) throw new Error(await res.text());
-        else if (move) dirs.push(parentPath(item.path));
+        else if (move) {
+          onpathmoved(item.path, destPath);
+          dirs.push(parentPath(item.path));
+        }
       } catch (e) { failures.push(`${item.name}: ${e}`); }
     }
     if (failures.length) crudError = failures.length === 1 ? failures[0] : `${move ? "Move" : "Copy"} failed for ${failures.length} items — ${failures[0]}`;

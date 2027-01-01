@@ -109,7 +109,7 @@
   import { onMount, onDestroy } from "svelte";
   import { mount, unmount } from "svelte";
   import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
-  import { EditorState } from "@codemirror/state";
+  import { Annotation, EditorState, StateEffect } from "@codemirror/state";
   import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
   import { syntaxHighlighting, defaultHighlightStyle, indentOnInput, bracketMatching, foldGutter } from "@codemirror/language";
   import { search, searchKeymap, findNext, findPrevious, selectMatches, getSearchQuery, setSearchQuery, SearchQuery, closeSearchPanel, replaceNext, replaceAll } from "@codemirror/search";
@@ -124,13 +124,30 @@
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
 
-  /** @type {{ path: string, value: string, readonly?: boolean, lang?: string, active?: boolean, reveal?: { path: string, line: number, column: number, length: number, focus: boolean, nonce: number } | null, externalEdit?: number, savedState?: import("@codemirror/state").EditorState | null, lspServers?: Record<string, string>, onlsenvironment?: (environment: { kind: string, name: string, path?: string }) => void, onchange?: (v: string) => void, onsave?: () => void, onsavedstate?: (s: import("@codemirror/state").EditorState | undefined, path: string, language: string) => void }} */
+  /** @type {{ path: string, value: string, readonly?: boolean, lang?: string, active?: boolean, reveal?: { path: string, line: number, column: number, length: number, focus: boolean, nonce: number } | null, externalEdit?: number, savedState?: import("@codemirror/state").EditorState | null, lspServers?: Record<string, string>, onlsenvironment?: (environment: { kind: string, name: string, path?: string }) => void, onchange?: (path: string, value: string) => void, onsave?: (path: string) => void, onsavedstate?: (s: import("@codemirror/state").EditorState | undefined, path: string, language: string) => void }} */
   let { path, value, readonly = false, lang = "", active = true, reveal = null, externalEdit = 0, savedState = null, lspServers = {}, onlsenvironment, onchange, onsave, onsavedstate } = $props();
   // Pinned at init: props can update before Svelte destroys a keyed component,
   // so the identity that built this editor is captured while it is still ours.
   const editorPath = path;
   const editorLanguage = lang;
   let disposed = false;
+  /** Marks text pulled in from `value`, which the owner already has. */
+  const fromValue = Annotation.define();
+
+  /** Make the document match `value`, touching only the part that differs so the cursor stays put. */
+  function syncDoc() {
+    const current = view.state.doc.toString();
+    if (current === value) return;
+    const shorter = Math.min(current.length, value.length);
+    let start = 0;
+    while (start < shorter && current[start] === value[start]) start++;
+    let tail = 0;
+    while (tail < shorter - start && current[current.length - 1 - tail] === value[value.length - 1 - tail]) tail++;
+    view.dispatch({
+      changes: { from: start, to: current.length - tail, insert: value.slice(start, value.length - tail) },
+      annotations: fromValue.of(true),
+    });
+  }
 
   /** @type {HTMLElement} */
   let container;
@@ -289,13 +306,13 @@
       EditorState.languageData.of(() => completionData),
       ...(lspHover ? [lspHover] : []),
       ...(readonly
-        ? [EditorState.readOnly.of(true)]
+        ? [EditorState.readOnly.of(true), keymap.of([...defaultKeymap, ...searchKeymap])]
         : [
             history(),
             indentOnInput(),
             bracketMatching(),
             keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
-              { key: "Mod-s", run: () => { onsave?.(); return true; } },
+              { key: "Mod-s", run: () => { onsave?.(editorPath); return true; } },
             ]),
           ]
       ),
@@ -311,7 +328,8 @@
         showOverlay: "mouse-over",
       }),
       EditorView.updateListener.of((u) => {
-        if (!readonly && u.docChanged && onchange) onchange(u.state.doc.toString());
+        if (readonly || !u.docChanged || u.transactions.some(tr => tr.annotation(fromValue))) return;
+        onchange?.(editorPath, u.state.doc.toString());
       }),
       EditorView.theme({
         "&": { height: "100%", fontSize: "14px" },
@@ -337,17 +355,17 @@
     ].flat();
 
     view = new EditorView({
-      state: savedState ?? EditorState.create({ doc: value, extensions }),
+      // A saved state still carries the callbacks of the editor that made it, so
+      // give it this editor's extensions. Cursor and undo history are kept.
+      state: savedState?.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+        ?? EditorState.create({ doc: value, extensions }),
       parent: container,
     });
     // A buffer edit (search-and-replace) can land while this view is still
     // mounting, and a restored `savedState` carries its own older doc, so
     // reconcile against the current value before anything is shown.
     appliedExternalEdit = externalEdit;
-    const mountedDoc = view.state.doc.toString();
-    if (mountedDoc !== value) {
-      view.dispatch({ changes: { from: 0, to: mountedDoc.length, insert: value } });
-    }
+    syncDoc();
     if (pendingReveal) {
       const target = pendingReveal;
       pendingReveal = null;
@@ -367,7 +385,7 @@
   });
 
   // Pull in an edit made to the buffer from outside the editor (search-and-
-  // replace). The doc is only read when the view is built, so without this the
+  // replace, or a file that changed on disk). The doc is only read when the view is built, so without this the
   // view would keep showing stale text and the next keystroke would undo the
   // replacement. Before mount there is nothing to do — the initial state is
   // created from the already-updated `value`.
@@ -375,10 +393,7 @@
     const nonce = externalEdit;
     if (nonce === appliedExternalEdit) return;
     appliedExternalEdit = nonce;
-    if (!view) return;
-    const current = view.state.doc.toString();
-    if (current === value) return;
-    view.dispatch({ changes: { from: 0, to: current.length, insert: value } });
+    if (view) syncDoc();
   });
 
   // Report the identity pinned at init: `path` and `lang` may already hold the

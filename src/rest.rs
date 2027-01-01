@@ -585,7 +585,7 @@ const SEARCH_TIMEOUT_SECS: u64 = 60;
 
 /// Run the first of `candidates` that is installed and return its index, up to
 /// `max_lines` of stdout, and its exit code when it finished on its own (a
-/// command stopped at the line or byte cap has none).
+/// command stopped at the line or byte cap has none). Lines are never cut short.
 async fn first_installed_lines(
     cfg: &crate::config::AppConfig,
     candidates: &[(&str, Vec<String>)],
@@ -613,21 +613,26 @@ async fn first_installed_lines(
         let stdout = child.stdout.take().expect("stdout is piped");
         let mut reader = tokio::io::BufReader::new(stdout.take(tools::MAX_CMD_OUTPUT_TOTAL as u64));
         let (mut out, mut lines, mut buf) = (String::new(), 0, Vec::new());
-        let read = async {
+        let run = async {
             while lines < max_lines {
                 buf.clear();
-                if reader.read_until(b'\n', &mut buf).await? == 0 {
-                    return Ok::<_, std::io::Error>(true);
+                reader.read_until(b'\n', &mut buf).await?;
+                // The byte cap looks like end of output, but the command may still
+                // be writing. Waiting for it to exit would then never end.
+                if reader.get_ref().limit() == 0 && !buf.ends_with(b"\n") {
+                    return Ok(None);
+                }
+                if buf.is_empty() {
+                    return Ok::<_, std::io::Error>(child.wait().await?.code());
                 }
                 out.push_str(&String::from_utf8_lossy(&buf));
                 lines += 1;
             }
-            Ok(false)
+            Ok(None)
         };
-        let finished = tokio::time::timeout(std::time::Duration::from_secs(SEARCH_TIMEOUT_SECS), read)
+        let code = tokio::time::timeout(std::time::Duration::from_secs(SEARCH_TIMEOUT_SECS), run)
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "search timed out"))??;
-        let code = if finished { child.wait().await?.code() } else { None };
         // Stops a command cut off at the cap; kill_on_drop covers the error paths.
         let _ = child.kill().await;
         return Ok((i, out, code));
@@ -740,9 +745,10 @@ pub async fn search_files_handler(
     match first_installed_lines(&state.config, &[("rg", rg), ("grep", grep)], MAX_SEARCH_LINES).await {
         // Exit 1 is "no match"; 2 with no output is a bad pattern or root.
         Ok((_, out, Some(2))) if out.is_empty() => bad("search failed: check the pattern and folder"),
-        Ok((tool, out, _)) => {
+        Ok((tool, out, code)) => {
             let marker = if tool == 0 { "__RG__" } else { "__GREP__" };
-            (StatusCode::OK, format!("{marker}\n{out}")).into_response()
+            let truncated = if code.is_none() { "true" } else { "false" };
+            (StatusCode::OK, [("x-hterm-truncated", truncated)], format!("{marker}\n{out}")).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -779,5 +785,16 @@ mod download_tests {
         assert_eq!((tool, out.as_str(), code), (1, "a\nb\n", None));
         let (_, out, code) = first_installed_lines(&cfg, &candidates, 10).await.unwrap();
         assert_eq!((out.as_str(), code), ("a\nb\nc\n", Some(0)));
+    }
+
+    /// A command that is still writing at the byte cap is stopped, not waited for.
+    #[tokio::test]
+    async fn output_past_the_byte_cap_ends_the_command() {
+        let cfg = crate::config::AppConfig::default();
+        let endless = [("yes", vec!["x".repeat(99_998)])]; // 99,999 bytes a line
+        let run = first_installed_lines(&cfg, &endless, usize::MAX);
+        let (_, out, code) = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
+        assert_eq!((out.len(), code), (tools::MAX_CMD_OUTPUT_TOTAL / 99_999 * 99_999, None));
+        assert!(out.ends_with('\n'), "the last line is whole");
     }
 }

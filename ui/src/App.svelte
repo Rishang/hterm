@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import FileManager from "./FileManager.svelte";
   import TermTab from "./TermTab.svelte";
   import ShortcutInfo from "./ShortcutInfo.svelte";
@@ -7,7 +7,9 @@
   import CommandPalette from "./CommandPalette.svelte";
   import GlobalSearch from "./GlobalSearch.svelte";
   import { fileIcon, hasImageIcon, isImage } from "./fileIcon.js";
-  import { localEchoMode } from "./localEcho.js";
+  import { DEFAULT_LOCAL_ECHO, localEchoMode } from "./localEcho.js";
+  import { createFileSaver, detectEol, isModified, toLf } from "./fileSaver.js";
+  import { callTool } from "./toolsApi.js";
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
   const LSP_SETTINGS_KEY = "hterm.lspServers";
@@ -116,7 +118,7 @@
 
   // ── File tabs ─────────────────────────────────────────────────────────────
   /**
-   * @typedef {{ id: string, path: string, name: string, content: string, editContent: string, mode: 'view'|'edit', isBinary: boolean, error: string, saveStatus: string, loading?: boolean, skipRefreshOnActivate?: boolean }} FileTab
+   * @typedef {{ id: string, path: string, name: string, content: string, editContent: string, mode: 'view'|'edit', isBinary: boolean, error: string, saveStatus: string, saveError: string, disk: string, eol: string, langOverride: string, preview: boolean, loading: boolean, externalEdit: number }} FileTab
    */
   /** @type {FileTab[]} */
   let fileTabs = $state([]);
@@ -128,7 +130,7 @@
       activeTab = path;
       return;
     }
-    fileTabs.push({ id: path, path, name: path.split("/").pop() || path, content, editContent: content, mode: "edit", isBinary, error, saveStatus: "", langOverride: "", preview: /\.svg$/i.test(path), loading, skipRefreshOnActivate: true, externalEdit: 0 });
+    fileTabs.push({ id: path, path, name: path.split("/").pop() || path, content, editContent: content, mode: "edit", isBinary, error, saveStatus: "", saveError: "", disk: content, eol: "\n", langOverride: "", preview: /\.svg$/i.test(path), loading, externalEdit: 0 });
     tabOrder.push(path);
     lastActiveFileTab = path;
     activeTab = path;
@@ -152,14 +154,10 @@
     }
     openFileTab(path, "", false, "", true);
     try {
-      const res = await fetch(`${basePath}/api/files/read?path=${encodeURIComponent(path)}`);
-      if (!res.ok) throw new Error(await res.text());
-      const result = await res.json();
+      const file = await readFile(path);
       const tab = fileTabs.find(t => t.id === path);
       if (!tab) return;
-      tab.content = result.content ?? "";
-      tab.editContent = tab.content;
-      tab.isBinary = !!result.is_binary;
+      showDiskText(tab, file);
       tab.error = "";
       tab.loading = false;
       fileTabs = fileTabs;
@@ -175,7 +173,102 @@
     }
   }
 
-  function closeFileTab(id) {
+  // ── Saving ────────────────────────────────────────────────────────────────
+  /** False when hterm runs without --writable, so the editor is read-only too. */
+  let writable = $state(true);
+
+  /** @param {string} path @returns {Promise<{ content: string, isBinary: boolean }>} */
+  async function readFile(path) {
+    const res = await fetch(`${basePath}/api/files/read?path=${encodeURIComponent(path)}`);
+    if (!res.ok) throw Object.assign(new Error(await res.text()), { status: res.status });
+    const result = await res.json();
+    return { content: result.content ?? "", isBinary: !!result.is_binary };
+  }
+
+  const saver = createFileSaver({
+    // 400 means the file is gone or unreadable. Anything else (network, auth)
+    // says nothing about the file, so it fails the save instead.
+    read: (path) => readFile(path).then((file) => (file.isBinary ? null : file.content), (error) => {
+      if (error.status === 400) return null;
+      throw error;
+    }),
+    write: (path, content) => callTool(basePath, "write_file", { path, content }),
+    autosave: () => autosave,
+  });
+
+  /** Replace the tab's text with what is on disk, dropping any edits. @param {FileTab} tab @param {{ content: string, isBinary: boolean }} file */
+  function showDiskText(tab, file) {
+    const text = toLf(file.content);
+    if (text !== tab.editContent) tab.externalEdit++;
+    tab.disk = file.content;
+    tab.eol = detectEol(file.content);
+    tab.content = text;
+    tab.editContent = text;
+    tab.isBinary = file.isBinary;
+    tab.saveStatus = "";
+  }
+
+  /** Pick up changes made outside the editor, unless the tab has edits. @param {FileTab} tab */
+  async function refreshTab(tab) {
+    const before = tab.disk;
+    const file = await readFile(tab.path);
+    // An edit, or a save that finished meanwhile, is newer than this response.
+    if (!isModified(tab) && tab.disk === before) showDiskText(tab, file);
+  }
+
+  /** @param {string} path @param {string} value */
+  function editFile(path, value) {
+    const tab = fileTabById(path);
+    if (!tab) return;
+    tab.editContent = value;
+    saver.schedule(tab);
+  }
+
+  /** @param {string} path @param {{ overwrite?: boolean }} [options] */
+  function saveFile(path, options) {
+    const tab = fileTabById(path);
+    if (tab) void saver.save(tab, options);
+  }
+
+  /** Resolve a conflict in favour of the file on disk. @param {FileTab} tab */
+  async function reloadFile(tab) {
+    try {
+      showDiskText(tab, await readFile(tab.path));
+    } catch (error) {
+      tab.saveStatus = "error";
+      tab.saveError = error.message;
+    }
+  }
+
+  /** Keep open tabs on their file when the explorer renames or moves it, or a folder above it. @param {string} from @param {string} to */
+  function onPathMoved(from, to) {
+    for (const tab of fileTabs) {
+      if (tab.path !== from && !tab.path.startsWith(`${from}/`)) continue;
+      const old = tab.id;
+      const next = to + old.slice(from.length);
+      // The move replaced a file that is open too; that tab already shows this path.
+      if (fileTabById(next)) continue;
+      tab.id = next;
+      tab.path = next;
+      tab.name = next.split("/").pop() || next;
+      forgetEditorState(old);
+      tabOrder = tabOrder.map(id => (id === old ? next : id));
+      if (lastActiveFileTab === old) lastActiveFileTab = next;
+      if (activeTab === old) activeTab = next;
+    }
+  }
+
+  function onBeforeUnload(e) {
+    if (fileTabs.some(isModified)) e.preventDefault();
+  }
+
+  async function closeFileTab(id) {
+    const tab = fileTabById(id);
+    if (tab && isModified(tab)) {
+      if (autosave.enabled) await saver.save(tab);
+      if (isModified(tab) && !window.confirm(`Close ${tab.name} and discard its unsaved changes?`)) return;
+      id = tab.id; // a rename may have finished while saving
+    }
     const idx = fileTabs.findIndex(t => t.id === id);
     if (idx === -1) return;
     const next = tabAfterClose(id);
@@ -221,36 +314,33 @@
   /** On by default; a stored preference overrides it in `onMount`. */
   let explorer = $state({ autoCd: true });
   /** @type {{ localEcho: import("./localEcho.js").LocalEchoMode }} */
-  let terminal = $state({ localEcho: "off" });
+  let terminal = $state({ localEcho: DEFAULT_LOCAL_ECHO });
   /** Working directory last reported by each terminal tab, keyed by tab id. */
   let termCwds = $state({});
 
   /**
-   * Current text of a file that is open in an editable tab, or null when the
-   * file is not open (or cannot be edited as text). Search-and-replace uses
-   * this to decide between rewriting a live buffer and writing to disk.
+   * Search-and-replace for a file that is open in a tab: edits the tab, then
+   * saves it when autosave is on. Throws when that could lose someone's changes.
    * @param {string} path
-   * @returns {string | null}
+   * @param {(text: string) => string} transform
+   * @returns {Promise<"closed" | "unchanged" | "saved" | "unsaved">} "closed" when no tab holds the file's text
    */
-  function bufferContent(path) {
+  async function editOpenFile(path, transform) {
     const tab = fileTabById(path);
-    if (!tab || tab.isBinary || tab.loading || tab.error) return null;
-    return tab.editContent;
-  }
-
-  /**
-   * Apply an outside edit to an open tab, mirroring how VS Code rewrites open
-   * editors in place. `externalEdit` tells the editor to pull the new text in;
-   * an editor mounting from cached state reconciles against `editContent`.
-   * @param {string} path @param {string} next
-   * @returns {boolean} false when the file is not open
-   */
-  function setBufferContent(path, next) {
-    const tab = fileTabById(path);
-    if (!tab) return false;
+    if (!tab || tab.isBinary || tab.loading || tab.error) return "closed";
+    if (!writable) throw new Error("the server is read-only");
+    // The search ran on the disk text, so start from that and not from an older buffer.
+    if (autosave.enabled) await saver.save(tab);
+    if (!isModified(tab)) await refreshTab(tab);
+    else if ((await readFile(path)).content !== tab.disk) throw new Error("has unsaved edits and also changed on disk");
+    if (tab.isBinary) return "unchanged";
+    const next = transform(tab.editContent);
+    if (next === tab.editContent) return "unchanged";
     tab.editContent = next;
-    tab.externalEdit = (tab.externalEdit ?? 0) + 1;
-    return true;
+    tab.externalEdit++;
+    if (!autosave.enabled) return "unsaved";
+    if (!await saver.save(tab)) throw new Error(tab.saveStatus === "conflict" ? "changed on disk" : tab.saveError);
+    return "saved";
   }
 
   function setLspServer(language, server) {
@@ -515,27 +605,14 @@
       lastActiveFileTab = prevActiveTab;
     }
     prevActiveTab = tab;
-    if (termTabs.includes(tab)) return;
-    const ft = fileTabs.find(t => t.id === tab);
-    if (!ft || ft.loading || ft.isBinary || ft.error) return;
-    if (ft.skipRefreshOnActivate) {
-      ft.skipRefreshOnActivate = false;
-      return;
-    }
-    // Don't overwrite unsaved edits
-    if (ft.editContent !== ft.content) return;
-    fetch(`${basePath}/api/files/read?path=${encodeURIComponent(ft.path)}`).then(async r => {
-      if (!r.ok) throw new Error(await r.text());
-      return r.json();
-    }).then(result => {
-      const text = result.content ?? "";
-      // Re-check: still no unsaved edits before applying
-      if (ft.editContent === ft.content) {
-        ft.content = text;
-        ft.editContent = text;
-        ft.isBinary = !!result.is_binary;
-      }
-    }).catch(() => {});
+    untrack(() => {
+      // Write pending edits now, so a command run in the terminal sees them.
+      const left = fileTabById(lastActiveFileTab);
+      if (left && left.id !== tab && autosave.enabled && left.saveStatus !== "conflict") void saver.save(left);
+      const ft = fileTabById(tab);
+      if (!ft || ft.loading || ft.isBinary || ft.error || isModified(ft)) return;
+      refreshTab(ft).catch(() => {});
+    });
   });
 
   onMount(() => {
@@ -551,9 +628,15 @@
     } catch { /* ignore malformed local settings */ }
     // Capture before terminal/CodeMirror can consume tab-switch shortcuts.
     window.addEventListener("keydown", onGlobalKeydown, { capture: true });
+    fetch(`${basePath}/api/config`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((config) => { if (config) writable = config.writable; })
+      .catch(() => {});
     return () => window.removeEventListener("keydown", onGlobalKeydown, { capture: true });
   });
 </script>
+
+<svelte:window onbeforeunload={onBeforeUnload} />
 
 <div id="app-root">
   <div id="tab-bar" role="toolbar" tabindex="-1" onmousedown={onTabBarMouseDown}>
@@ -667,7 +750,7 @@
               <span style="font-size:10px;opacity:0.5">↑</span>
             {:else if tab.saveStatus === "saved"}
               <span style="font-size:10px;color:var(--status-connected)">✓</span>
-            {:else if tab.saveStatus === "error"}
+            {:else if tab.saveStatus === "error" || tab.saveStatus === "conflict"}
               <span style="font-size:10px;color:var(--status-disconnected)">!</span>
             {/if}
             <span class="tab-close" role="button" tabindex="-1"
@@ -730,7 +813,7 @@
     <div class="fm-sidebar-wrap" class:hidden={!showSidebar} style:width="{sidebarWidth}px">
       <!-- Auto-cd follows the terminal tab that is currently on screen, so
            switching terminals re-points the explorer at that shell's directory. -->
-      <FileManager bind:root={explorerRoot} {activeTab} {openFileByPath} visible={showSidebar}
+      <FileManager bind:root={explorerRoot} {activeTab} {openFileByPath} onpathmoved={onPathMoved} visible={showSidebar}
         autoCd={explorer.autoCd} terminalCwd={termCwds[visibleTerminalTab()] ?? ""} />
     </div>
     <button class="fm-resize-handle" class:hidden={!showSidebar} type="button" aria-label="Resize file explorer"
@@ -752,21 +835,21 @@
           <button class="split-resize-handle" type="button" aria-label="Resize file and terminal panes" onmousedown={onSplitResizeStart}></button>
           <section class="workspace-pane workspace-pane-file" class:focused={visibleFileTab() && activeTab === visibleFileTab().id} style:flex-basis={splitOrientation === "down" ? `${splitRatio * 100}%` : undefined} aria-label="File pane" onpointerdown={focusFilePane}>
             {#await loadFilePane() then FilePane}
-              <FilePane tab={visibleFileTab()} active={visibleFileTab() && activeTab === visibleFileTab().id} reveal={revealTarget} {lspServers} {autosave} {editorStateFor} onEditorState={saveEditorState} onFocus={focusFilePane} onOpenSidebar={() => { showSidebar = true; }} />
+              <FilePane tab={visibleFileTab()} active={visibleFileTab() && activeTab === visibleFileTab().id} reveal={revealTarget} {lspServers} readonly={!writable} {editorStateFor} onEditorState={saveEditorState} onedit={editFile} onsave={saveFile} onreload={reloadFile} onFocus={focusFilePane} onOpenSidebar={() => { showSidebar = true; }} />
             {:catch}
               <p class="load-error" role="alert">Failed to load the editor. Reopen the file or reload the page.</p>
             {/await}
           </section>
         {:else if isFileTab(activeTab)}
           {#await loadFilePane() then FilePane}
-            <FilePane tab={visibleFileTab()} active={true} reveal={revealTarget} {lspServers} {autosave} {editorStateFor} onEditorState={saveEditorState} onFocus={focusFilePane} onOpenSidebar={() => { showSidebar = true; }} />
+            <FilePane tab={visibleFileTab()} active={true} reveal={revealTarget} {lspServers} readonly={!writable} {editorStateFor} onEditorState={saveEditorState} onedit={editFile} onsave={saveFile} onreload={reloadFile} onFocus={focusFilePane} onOpenSidebar={() => { showSidebar = true; }} />
           {:catch}
             <p class="load-error" role="alert">Failed to load the editor. Reopen the file or reload the page.</p>
           {/await}
         {/if}
 
         <section class="workspace-pane workspace-pane-search" class:hidden={!isSearchTab(activeTab)} aria-label="Search in files">
-          <GlobalSearch open={isSearchTab(activeTab)} focusTrigger={searchFocusTrigger} replaceTrigger={searchReplaceTrigger} root={explorerRoot} {openFileAt} {bufferContent} {setBufferContent} onClose={closeGlobalSearchTab} />
+          <GlobalSearch open={isSearchTab(activeTab)} focusTrigger={searchFocusTrigger} replaceTrigger={searchReplaceTrigger} root={explorerRoot} {openFileAt} {editOpenFile} onClose={closeGlobalSearchTab} />
         </section>
       </div>
     </div>

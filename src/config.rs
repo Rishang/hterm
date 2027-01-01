@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+
+/// Read when `--config` isn't given; it doesn't have to exist.
+const DEFAULT_CONFIG_PATH: &str = "config.json";
 
 /// Terminal font settings exposed to the browser.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -113,7 +116,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub url_arg: bool,
 
-    /// WebSocket keepalive ping interval in seconds.
+    /// Heartbeat interval in seconds. A connection silent for three of them is
+    /// dropped; 0 turns both off, so a dead one is only noticed when TCP gives up.
     #[serde(default = "default_ping_interval")]
     pub ping_interval: u64,
 
@@ -196,25 +200,19 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Load from a JSON file, falling back to [`Default`] for any missing field.
-    pub fn load(path: &str) -> Self {
-        let p = Path::new(path);
-        if !p.exists() {
-            return Self::default();
-        }
-        match fs::read_to_string(p) {
-            Ok(data) => match serde_json::from_str(&data) {
-                Ok(cfg) => cfg,
-                Err(e) => {
-                    tracing::warn!("Cannot parse {}: {}", path, e);
-                    Self::default()
-                }
-            },
-            Err(e) => {
-                tracing::warn!("Cannot read {}: {}", path, e);
-                Self::default()
-            }
-        }
+    /// Load from `path`, or from [`DEFAULT_CONFIG_PATH`] if it exists. Missing
+    /// fields take their [`Default`] value.
+    ///
+    /// A file that can't be used is an error, never the defaults: those have no
+    /// credential, so carrying on would serve the terminal without a login.
+    pub fn load(path: Option<&str>) -> Result<Self, String> {
+        let file = path.unwrap_or(DEFAULT_CONFIG_PATH);
+        let data = match fs::read_to_string(file) {
+            Ok(data) => data,
+            Err(e) if path.is_none() && e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("Cannot read config {file}: {e}")),
+        };
+        serde_json::from_str(&data).map_err(|e| format!("Cannot parse config {file}: {e}"))
     }
 }
 
@@ -229,4 +227,27 @@ pub struct ConfigResponse {
     pub writable: bool,
     pub url_arg:  bool,
     pub cwd:      String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unusable_config_is_an_error_not_the_defaults() {
+        let file = std::env::temp_dir().join(format!("hterm-config-{}.json", uuid::Uuid::new_v4()));
+        let path = file.to_str().unwrap();
+        assert!(
+            AppConfig::load(Some(path)).unwrap_err().contains("Cannot read"),
+            "a path that was asked for must exist"
+        );
+
+        fs::write(&file, r#"{ "credential": "u:p", }"#).unwrap();
+        assert!(AppConfig::load(Some(path)).unwrap_err().contains("Cannot parse"));
+
+        fs::write(&file, r#"{ "credential": "u:p" }"#).unwrap();
+        let cfg = AppConfig::load(Some(path)).unwrap();
+        assert_eq!((cfg.credential.as_str(), cfg.port), ("u:p", default_port()));
+        fs::remove_file(file).unwrap();
+    }
 }

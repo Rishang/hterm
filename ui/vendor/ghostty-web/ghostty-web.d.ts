@@ -2198,6 +2198,15 @@ export declare class Terminal extends TerminalCore {
     private writeQueue;
     private awaitingEcho;
     private syncOutputStartTime;
+    /**
+     * hterm: true while the terminal's element is hidden (a display:none tab).
+     * Output is still parsed, so replies and state stay current, but it is not
+     * drawn: a busy background tab would otherwise take frame time from the
+     * one being typed in. Showing it again draws everything once.
+     */
+    private hidden;
+    private fullRenderPending;
+    private visibilityObserver?;
     private static readonly SYNC_OUTPUT_TIMEOUT_MS;
     private currentTheme;
     private customKeyEventHandler?;

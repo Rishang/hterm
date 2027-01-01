@@ -654,6 +654,13 @@ html, body {
 }
 
 /* Breadcrumb */
+.fm-save-notice {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px; flex-shrink: 0;
+  background: var(--bg-surface); border-top: 1px solid var(--status-disconnected);
+  font-size: 12px; color: var(--text-primary);
+}
+.fm-save-notice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .fm-breadcrumb {
   display: flex; align-items: center; gap: 4px;
   padding: 2px 12px; flex-shrink: 0;

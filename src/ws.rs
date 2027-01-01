@@ -2,7 +2,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{RawQuery, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +21,7 @@ const MSG_RESIZE: u8 = 2; // client → server: terminal resize (cols u16 BE, ro
                           // 3 is reserved for the error frame the browser renders inline.
 const MSG_CWD: u8 = 4; // server → client: shell working directory (UTF-8 path)
 const MSG_ECHO_ACK: u8 = 5; // server → client: input frames answered (u32 BE), input hidden (u8)
-const MSG_SESSION: u8 = 6; // server → client: flags (u8), heartbeat secs (u16 BE), replay offset (u64 BE), input frames applied (u64 BE), session id
+const MSG_SESSION: u8 = 6; // server → client: flags (u8), heartbeat secs (u16 BE), replay offset (u64 BE), input frames taken (u64 BE), session id
 const MSG_CLOSE: u8 = 7; // client → server: end this shell (its tab was closed)
 const MSG_HEARTBEAT: u8 = 8; // both ways: keeps proxies and tunnels from idling the socket out
 const MSG_REPLAY: u8 = 9; // server → client: output replayed on a reattach; its queries were answered already
@@ -52,7 +52,7 @@ const OUTPUT_LOG_SIZE: usize = 2 * 1024 * 1024;
 
 /// A connection that sends nothing (not even heartbeat replies) for this many
 /// heartbeat intervals is dead: it detaches, so its shell can expire.
-const HEARTBEAT_MISSES: u32 = 3;
+const HEARTBEAT_MISSES: u64 = 3;
 
 /// Outbound message channel depth (writer task).  Kept small so a slow link
 /// backpressures the PTY (and the shell) instead of queueing seconds of output
@@ -68,6 +68,11 @@ const ECHO_WAIT: Duration = Duration::from_millis(50);
 /// Inbound command channel depth. Keep this large enough that short paste/input
 /// bursts do not block the WebSocket reader while PTY output is busy.
 const PTY_CMD_CAP: usize = 64;
+
+/// While input waits on a shell that isn't reading, the echo acknowledgement
+/// is repeated this often. It acknowledges nothing new, but tells the browser
+/// the link is alive: its stall check fires after 2 s without any frame.
+const BUSY_ACK_INTERVAL: Duration = Duration::from_secs(1);
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -375,7 +380,10 @@ async fn handle_socket(
 
     // ── WS reader: minimal work — parse frames, forward PtyCmd ───────────────
     let reader_cmds = cmds.clone();
-    let silence_limit = Duration::from_secs(state.config.ping_interval.max(1)) * HEARTBEAT_MISSES;
+    let silence_limit = match state.config.ping_interval {
+        0 => Duration::MAX, // no heartbeats, so silence means nothing
+        secs => Duration::from_secs(secs.saturating_mul(HEARTBEAT_MISSES)),
+    };
     let mut ws_reader = tokio::spawn(async move {
         // The browser answers every heartbeat, so silence means the connection
         // died without a close (common through tunnels).
@@ -388,11 +396,10 @@ async fn handle_socket(
                         let cols = u16::from_be_bytes([data[1], data[2]]);
                         let rows = u16::from_be_bytes([data[3], data[4]]);
                         if cols > 0 && rows > 0 {
-                            // Resize is idempotent; best-effort, skip if the
-                            // channel is full rather than blocking the reader.
-                            let _ = reader_cmds.try_send(PtyCmd::Resize(cols, rows));
+                            PtyCmd::Resize(cols, rows)
+                        } else {
+                            continue;
                         }
-                        continue;
                     }
                     MSG_CLOSE => PtyCmd::Close,
                     _ => continue,
@@ -459,20 +466,7 @@ async fn run_session(
     slot: ClientSlot,
 ) {
     let cfg = &state.config;
-    let mut session = Session {
-        pty,
-        id,
-        out: None,
-        detached_at: None, // the connection that started it attaches next
-        detach_timeout: Duration::from_secs(cfg.detach_timeout),
-        log: OutputLog::default(),
-        coalesce: BytesMut::with_capacity(MAX_COALESCE_SIZE + 1),
-        echo: EchoAck::default(),
-        last_cwd: String::new(),
-        heartbeat: Duration::from_secs(cfg.ping_interval.max(1)),
-        inputs: 0,
-    };
-    session.coalesce.extend_from_slice(&[MSG_OUTPUT]);
+    let mut session = Session::new(pty, id, cfg);
     session.run(&mut cmd_rx).await;
 
     state.term_sessions.lock().remove(&session.id);
@@ -489,11 +483,20 @@ async fn run_session(
 }
 
 /// One shell and the connection attached to it, if any. See [`run_session`].
+///
+/// Nothing here waits on the shell or on the client: input and outgoing frames
+/// are queued, and [`Session::run`] moves each queue along when its other side
+/// is ready. A blocking write to either would stop the rest: a program that
+/// echoes its input (`cat`) stops reading while its output backs up, and Ctrl+C
+/// must get through to a shell whose client is slow.
 struct Session {
     pty: PtySession,
     id: String,
     /// The attached connection's id and outbound queue; `None` while detached.
     out: Option<(u64, mpsc::Sender<Message>)>,
+    /// Frames that don't fit the outbound queue yet. The PTY isn't read until
+    /// they are gone, so a slow client slows the shell down.
+    pending: VecDeque<Message>,
     /// When the session was last left without a connection.
     detached_at: Option<time::Instant>,
     detach_timeout: Duration,
@@ -501,102 +504,124 @@ struct Session {
     /// Output read but not flushed yet, behind the `MSG_OUTPUT` type byte so
     /// each flush is a single Binary frame with no header copy.
     coalesce: BytesMut,
+    /// When `coalesce` is flushed at the latest; set while it holds output.
+    flush_at: Option<time::Instant>,
     echo: EchoAck,
     last_cwd: String,
-    heartbeat: Duration,
-    /// Input frames written to the shell, across connections: a reattaching
-    /// browser resends the ones after this.
+    /// `None` turns heartbeats off.
+    heartbeat: Option<Duration>,
+    /// Input not fully written to the shell yet, oldest first, with the
+    /// connection it came from. It stays queued when that connection drops. Not
+    /// capped: whoever can type here can already run anything in the shell
+    /// (read-only clients' input never gets this far).
+    input: VecDeque<(u64, Bytes)>,
+    /// Input frames taken, across connections: a reattaching browser resends
+    /// the ones after this.
     inputs: u64,
+    /// The shell exited; what is left is delivering its last output.
+    ended: bool,
 }
 
 impl Session {
+    fn new(pty: PtySession, id: String, cfg: &AppConfig) -> Self {
+        let mut coalesce = BytesMut::with_capacity(MAX_COALESCE_SIZE + 1);
+        coalesce.extend_from_slice(&[MSG_OUTPUT]);
+        Self {
+            pty,
+            id,
+            out: None,
+            pending: VecDeque::new(),
+            detached_at: None, // the connection that started it attaches next
+            detach_timeout: Duration::from_secs(cfg.detach_timeout),
+            log: OutputLog::default(),
+            coalesce,
+            flush_at: None,
+            echo: EchoAck::default(),
+            last_cwd: String::new(),
+            heartbeat: (cfg.ping_interval > 0).then(|| Duration::from_secs(cfg.ping_interval)),
+            input: VecDeque::new(),
+            inputs: 0,
+            ended: false,
+        }
+    }
+
     /// Reads PTY output with a 1 ms coalesce window (up to 16 KiB per frame),
-    /// applies commands, sends echo acks and heartbeats while attached, and
-    /// ends a session left detached for too long — all in one task.
+    /// feeds input to the shell, sends echo acks and heartbeats while attached,
+    /// and ends a session left detached for too long — all in one task.
     async fn run(&mut self, cmd_rx: &mut mpsc::Receiver<PtyCmd>) {
         let mut buf = [0u8; PTY_BUF_SIZE];
-        let mut ping_ticker = time::interval(self.heartbeat);
+        // A zero period panics; without heartbeats the ticker is never polled.
+        let mut heartbeat = time::interval(self.heartbeat.unwrap_or(Duration::from_secs(1)));
         // Default `Burst` would fire every tick missed during heavy output back to
-        // back, filling the small outbound queue with pings instead of output.
-        ping_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        ping_ticker.tick().await; // discard the immediate first tick
+        // back, filling the small outbound queue with heartbeats instead of output.
+        heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        heartbeat.tick().await; // discard the immediate first tick
+        let mut busy_ticker = time::interval(BUSY_ACK_INTERVAL);
+        busy_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
 
-        'outer: loop {
-            let expires = self.detached_at.map(|at| at + self.detach_timeout);
+        while !(self.ended && self.pending.is_empty()) {
+            // `None`: attached, or a timeout too long to ever pass.
+            let expires = self.detached_at.and_then(|at| at.checked_add(self.detach_timeout));
             let attached = self.out.is_some();
+            let caught_up = self.pending.is_empty();
+            let out = self.out.as_ref().map(|(_, tx)| tx.clone());
+            let input = self.input.front().map_or(&[][..], |(_, frame)| &frame[..]);
+            let (flush_at, ack_due) = (self.flush_at, self.echo.due_at());
             tokio::select! {
                 biased;
 
-                // ── Client → PTY (keystrokes / resize / attach) ──────────────
-                cmd = cmd_rx.recv() => {
-                    if self.apply(cmd).await { break; }
+                // ── Commands: input, resize, attach, detach, close ───────────
+                cmd = cmd_rx.recv() => if self.apply(cmd) { break },
+
+                // ── Queued input → shell, as much as it takes now ────────────
+                res = self.pty.write_some(input), if !input.is_empty() => self.on_written(res),
+
+                // ── Queued frames → client ────────────────────────────────────
+                permit = async { out.as_ref()?.reserve().await.ok() }, if !caught_up => match permit {
+                    Some(permit) => permit.send(self.pending.pop_front().expect("guarded by caught_up")),
+                    None => self.detach(),
                 },
 
-                // ── PTY → client (hot path) ───────────────────────────────────
-                res = self.pty.read(&mut buf) => match res {
-                    Ok(0) | Err(_) => break,
+                // ── Shell → client (hot path) ─────────────────────────────────
+                res = self.pty.read(&mut buf), if caught_up && !self.ended => match res {
+                    Ok(0) | Err(_) => {
+                        self.ended = true;
+                        self.input.clear();
+                        self.flush();
+                    }
                     Ok(n) => {
                         self.coalesce.extend_from_slice(&buf[..n]);
-
-                        // Accumulate further output within COALESCE_WINDOW before
-                        // flushing, up to MAX_COALESCE_SIZE.  The sleep is pinned
-                        // once per outer read, not re-created per inner iteration.
-                        if self.coalesce.len() < MAX_COALESCE_SIZE {
-                            let deadline = time::sleep(COALESCE_WINDOW);
-                            tokio::pin!(deadline);
-
-                            'inner: loop {
-                                tokio::select! {
-                                    biased;
-                                    cmd = cmd_rx.recv() => {
-                                        if self.apply(cmd).await { break 'outer; }
-                                    },
-                                    res = self.pty.read(&mut buf) => match res {
-                                        Ok(0) | Err(_) => {
-                                            self.flush(cmd_rx).await;
-                                            break 'outer;
-                                        }
-                                        Ok(n) => {
-                                            self.coalesce.extend_from_slice(&buf[..n]);
-                                            if self.coalesce.len() >= MAX_COALESCE_SIZE {
-                                                break 'inner;
-                                            }
-                                        }
-                                    },
-                                    _ = &mut deadline => break 'inner,
-                                }
-                            }
+                        self.flush_at.get_or_insert_with(|| time::Instant::now() + COALESCE_WINDOW);
+                        if self.coalesce.len() >= MAX_COALESCE_SIZE {
+                            self.flush();
                         }
-
-                        if self.flush(cmd_rx).await { break; }
-                        self.report_state().await;
                     }
                 },
+                _ = sleep_until(flush_at), if flush_at.is_some() => self.flush(),
 
                 // ── Echo acknowledgement: after any output read above (biased) ──
-                _ = time::sleep_until(self.echo.due_at().unwrap_or_else(time::Instant::now)),
-                    if attached && self.echo.due_at().is_some() => {
+                _ = sleep_until(ack_due), if attached && caught_up && ack_due.is_some() => {
                     self.echo.ack_due();
-                    let msg = self.echo.frame(self.pty.hides_input());
-                    self.send(msg).await;
+                    self.push_echo_state();
                 },
+
+                // ── Input backed up: the browser still hears from the server ──
+                _ = busy_ticker.tick(), if attached && caught_up && !input.is_empty() => self.push_echo_state(),
 
                 // ── Heartbeat (merged here — avoids another task) ────────────
                 // A data frame, not a WebSocket ping: tunnels that only count
                 // traffic inside the socket close it after a quiet spell
                 // otherwise, and the browser can't see pings to notice a dead
                 // connection. A full queue means frames are already flowing,
-                // so skip it rather than block keystrokes behind it.
-                _ = ping_ticker.tick(), if attached => {
-                    let closed = self.out.as_ref().is_some_and(|(_, tx)| {
-                        let beat = Message::Binary(Bytes::from_static(&[MSG_HEARTBEAT]));
-                        matches!(tx.try_send(beat), Err(mpsc::error::TrySendError::Closed(_)))
-                    });
-                    if closed { self.detach(); }
+                // so skip it rather than queue it behind them.
+                _ = heartbeat.tick(), if attached && caught_up && self.heartbeat.is_some() => {
+                    let beat = Message::Binary(Bytes::from_static(&[MSG_HEARTBEAT]));
+                    let sent = out.as_ref().map(|tx| tx.try_send(beat));
+                    if let Some(Err(mpsc::error::TrySendError::Closed(_))) = sent { self.detach(); }
                 },
 
                 // ── Nobody reattached in time ─────────────────────────────────
-                _ = time::sleep_until(expires.unwrap_or_else(time::Instant::now)), if expires.is_some() => {
+                _ = sleep_until(expires), if expires.is_some() => {
                     tracing::info!("Detached terminal session expired");
                     break;
                 },
@@ -605,41 +630,76 @@ impl Session {
     }
 
     /// Apply one command. Returns `true` if the session should end.
-    async fn apply(&mut self, cmd: Option<PtyCmd>) -> bool {
+    fn apply(&mut self, cmd: Option<PtyCmd>) -> bool {
         match cmd {
             // `None`: impossible while registered, since the registry holds a sender.
-            None | Some(PtyCmd::Close) => true,
+            None | Some(PtyCmd::Close) => return true,
+            // Input still in flight from a connection that was replaced is
+            // dropped: the browser resends what the session hasn't counted.
             Some(PtyCmd::Input { conn, data }) => {
-                // Input still in flight from a connection that was replaced:
-                // the browser resends what the session hasn't counted.
-                if !self.out.as_ref().is_some_and(|(c, _)| *c == conn) {
-                    return false;
+                if self.is_attached(conn) && !self.ended {
+                    self.queue_input(conn, data);
                 }
-                if let Err(e) = self.pty.write(&data).await {
-                    tracing::error!("PTY write error: {}", e);
-                    return true;
-                }
-                self.inputs += 1;
-                self.echo.on_input();
-                false
             }
             Some(PtyCmd::Resize(cols, rows)) => {
                 if let Err(e) = self.pty.resize(rows, cols) {
                     // Non-fatal: the terminal just won't reflow until the next resize.
                     tracing::warn!("PTY resize error: {}", e);
                 }
-                false
             }
-            Some(PtyCmd::Attach { conn, out, offset }) => {
-                self.attach(conn, out, offset).await;
-                false
-            }
+            Some(PtyCmd::Attach { conn, out, offset }) => self.attach(conn, out, offset),
             Some(PtyCmd::Detach(conn)) => {
-                if self.out.as_ref().is_some_and(|(c, _)| *c == conn) {
+                if self.is_attached(conn) {
                     self.detach();
                 }
-                false
             }
+        }
+        false
+    }
+
+    fn is_attached(&self, conn: u64) -> bool {
+        self.out.as_ref().is_some_and(|(c, _)| *c == conn)
+    }
+
+    fn queue_input(&mut self, conn: u64, frame: Bytes) {
+        // A lone Ctrl+C drops input still queued here, as the terminal driver
+        // flushes unread input when it interrupts: otherwise it would wait
+        // behind the rest of a paste. Dropped frames still count as answered,
+        // since the browser numbers every frame it sent.
+        if frame[..] == [0x03] {
+            while let Some((from, _)) = self.input.pop_front() {
+                self.count_answered(from);
+            }
+        }
+        self.input.push_back((conn, frame));
+        self.inputs += 1;
+    }
+
+    /// The shell took `res` bytes of the oldest queued input.
+    fn on_written(&mut self, res: std::io::Result<usize>) {
+        match res {
+            Ok(n) => {
+                let Some((conn, frame)) = self.input.front_mut() else { return };
+                frame.advance(n);
+                if frame.is_empty() {
+                    let conn = *conn;
+                    self.input.pop_front();
+                    self.count_answered(conn); // once the shell has all of it
+                }
+            }
+            Err(e) => {
+                // The shell is gone. Its last output may still be unread, so
+                // reading ends the session, not this.
+                tracing::debug!("PTY write error: {}", e);
+                self.input.clear();
+            }
+        }
+    }
+
+    /// Acknowledgements count the attached connection's own frames only.
+    fn count_answered(&mut self, conn: u64) {
+        if self.is_attached(conn) {
+            self.echo.on_input();
         }
     }
 
@@ -647,7 +707,7 @@ impl Session {
     /// same session opened elsewhere, or a connection that hasn't noticed it
     /// dropped), is told why and closed. The client first learns which
     /// session this is, then gets the output it doesn't have yet.
-    async fn attach(&mut self, conn: u64, out: mpsc::Sender<Message>, offset: Option<u64>) {
+    fn attach(&mut self, conn: u64, out: mpsc::Sender<Message>, offset: Option<u64>) {
         let resumed = offset.is_some();
         if let Some((_, previous)) = self.out.take() {
             // Behind the output still queued for it, without holding up the
@@ -659,6 +719,7 @@ impl Session {
             });
         }
         self.out = Some((conn, out));
+        self.pending.clear(); // any output in it is in the log
         self.detached_at = None;
         self.echo = EchoAck::default(); // input frames are numbered per connection
         self.last_cwd.clear();
@@ -666,7 +727,7 @@ impl Session {
         let offset = offset.unwrap_or(0);
         let (start, missed, lost) = self.log.since(offset);
         let flags = if resumed { SESSION_RESUMED } else { 0 } | if lost { SESSION_OUTPUT_LOST } else { 0 };
-        let heartbeat = u16::try_from(self.heartbeat.as_secs()).unwrap_or(u16::MAX);
+        let heartbeat = self.heartbeat.map_or(0, |h| u16::try_from(h.as_secs()).unwrap_or(u16::MAX));
         let mut frame = BytesMut::with_capacity(self.id.len() + 20);
         frame.extend_from_slice(&[MSG_SESSION, flags]);
         frame.extend_from_slice(&heartbeat.to_be_bytes());
@@ -674,12 +735,12 @@ impl Session {
         frame.extend_from_slice(&start.to_be_bytes());
         frame.extend_from_slice(&self.inputs.to_be_bytes());
         frame.extend_from_slice(self.id.as_bytes());
-        self.send(Message::Binary(frame.freeze())).await;
+        self.push(Message::Binary(frame.freeze()));
         for chunk in missed.chunks(MAX_COALESCE_SIZE) {
             let mut frame = BytesMut::with_capacity(chunk.len() + 1);
             frame.extend_from_slice(&[MSG_REPLAY]);
             frame.extend_from_slice(chunk);
-            self.send(Message::Binary(frame.freeze())).await;
+            self.push(Message::Binary(frame.freeze()));
         }
         // A replay with a gap may have missed the start of a full-screen
         // program (vim, htop), and a page reload starts from an empty screen:
@@ -687,78 +748,62 @@ impl Session {
         if resumed && (lost || (offset == 0 && self.log.in_alternate_screen())) {
             self.pty.nudge_redraw();
         }
-        self.report_state().await;
+        self.report_state();
     }
 
     fn detach(&mut self) {
+        self.pending.clear(); // any output in it is in the log
         if self.out.take().is_some() {
             self.detached_at = Some(time::Instant::now());
         }
     }
 
-    /// Send a frame to the attached connection, if any; a closed one detaches.
-    async fn send(&mut self, msg: Message) {
-        let closed = match &self.out {
-            Some((_, tx)) => tx.send(msg).await.is_err(),
-            None => false,
-        };
-        if closed {
-            self.detach();
+    /// Queue a frame for the attached connection, if any.
+    fn push(&mut self, msg: Message) {
+        if self.out.is_some() {
+            self.pending.push_back(msg);
         }
     }
 
-    /// Record the coalesced output for a reattach and send it to the attached
-    /// connection.
-    ///
-    /// While the outbound queue is full (client slower than the shell),
-    /// keystrokes keep being applied so Ctrl+C reaches the shell without
-    /// waiting for the backlog to drain.
-    ///
-    /// Returns `true` if the session should end.
-    async fn flush(&mut self, cmd_rx: &mut mpsc::Receiver<PtyCmd>) -> bool {
+    /// Record the coalesced output for a reattach and queue it for the client.
+    /// The `split`/`reserve` cycle reuses the same allocation for the next window.
+    fn flush(&mut self) {
+        self.flush_at = None;
         if self.coalesce.len() <= 1 {
-            return false;
+            return;
         }
         let payload = self.coalesce.split().freeze();
         self.coalesce.reserve(MAX_COALESCE_SIZE + 1);
         self.coalesce.extend_from_slice(&[MSG_OUTPUT]);
         self.log.push(&payload[1..]);
-        loop {
-            let Some((conn, tx)) = self.out.clone() else { return false };
-            tokio::select! {
-                biased;
-                cmd = cmd_rx.recv() => {
-                    if self.apply(cmd).await { return true; }
-                    // A connection that attached meanwhile got this output from the log.
-                    if self.out.as_ref().map(|(c, _)| *c) != Some(conn) { return false; }
-                },
-                permit = tx.reserve() => {
-                    match permit {
-                        Ok(p) => p.send(Message::Binary(payload)),
-                        Err(_) => self.detach(),
-                    }
-                    return false;
-                },
-            }
-        }
+        self.push(Message::Binary(payload));
+        self.report_state();
     }
 
     /// After output (the moment a command can have finished, or a password
-    /// prompt turned echo off), tell the attached client what changed: the
-    /// shell's working directory, and whether input is hidden.
-    async fn report_state(&mut self) {
+    /// prompt turned echo off), tell the attached client what changed: whether
+    /// input is hidden, and the shell's working directory.
+    fn report_state(&mut self) {
         if self.out.is_none() {
             return;
         }
-        if let Some(msg) = cwd_frame(&self.pty, &mut self.last_cwd) {
-            self.send(msg).await;
+        if self.pty.hides_input() != self.echo.hidden {
+            self.push_echo_state();
         }
-        let hidden = self.pty.hides_input();
-        if hidden != self.echo.hidden {
-            let msg = self.echo.frame(hidden);
-            self.send(msg).await;
+        if let Some(msg) = cwd_frame(&self.pty, &mut self.last_cwd) {
+            self.push(msg);
         }
     }
+
+    fn push_echo_state(&mut self) {
+        let msg = self.echo.frame(self.pty.hides_input());
+        self.push(msg);
+    }
+}
+
+/// Sleep until `at`, for a `select!` branch that is disabled when it is `None`.
+fn sleep_until(at: Option<time::Instant>) -> time::Sleep {
+    time::sleep_until(at.unwrap_or_else(time::Instant::now))
 }
 
 /// Output kept for a reattach: the latest `OUTPUT_LOG_SIZE` bytes, and how
@@ -1032,6 +1077,182 @@ mod tests {
         assert!(echo.due_at().is_none());
         let Message::Binary(frame) = echo.frame(true) else { panic!("binary frame") };
         assert_eq!(&frame[..], &[MSG_ECHO_ACK, 0, 0, 0, 3, 1]);
+    }
+
+    /// A session running `program`, with connection 1 attached through an
+    /// outbound queue of `cap` frames.
+    async fn start(
+        program: &str,
+        args: &[&str],
+        cap: usize,
+        cfg: AppConfig,
+    ) -> (mpsc::Sender<PtyCmd>, mpsc::Receiver<Message>, tokio::task::JoinHandle<()>) {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let pty = PtySession::spawn(program, &args, "", "xterm", None, None).unwrap();
+        let mut session = Session::new(pty, "id".into(), &cfg);
+        let (cmds, mut cmd_rx) = mpsc::channel(PTY_CMD_CAP);
+        let (out, out_rx) = mpsc::channel(cap);
+        cmds.send(PtyCmd::Attach { conn: 1, out, offset: None }).await.unwrap();
+        let task = tokio::spawn(async move { session.run(&mut cmd_rx).await });
+        (cmds, out_rx, task)
+    }
+
+    fn input(conn: u64, data: impl Into<Bytes>) -> PtyCmd {
+        PtyCmd::Input { conn, data: data.into() }
+    }
+
+    /// `n` lines of 100 bytes. Without newlines the driver drops input past
+    /// one line, unread or not.
+    fn paste(n: usize) -> String {
+        ("x".repeat(99) + "\n").repeat(n)
+    }
+
+    /// A paste into a program that echoes it (`cat`) once hung the session
+    /// for good from 16 KiB: an awaited PTY write stopped PTY reads, so `cat`
+    /// blocked on output and stopped reading input.
+    #[tokio::test]
+    async fn big_paste_into_an_echoing_program_does_not_hang() {
+        let (cmds, mut out_rx, task) = start("/bin/cat", &[], WS_OUT_CAP, AppConfig::default()).await;
+        let paste = paste(10 * 1024); // 1 MiB
+        cmds.send(input(1, paste.clone())).await.unwrap();
+        // The terminal's echo plus cat's copy: at least twice the paste.
+        let mut output = 0;
+        let drained = time::timeout(Duration::from_secs(20), async {
+            while output < 2 * paste.len() {
+                match out_rx.recv().await {
+                    Some(Message::Binary(frame)) if frame[0] == MSG_OUTPUT => output += frame.len() - 1,
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        })
+        .await;
+        task.abort();
+        assert!(drained.is_ok() && output >= 2 * paste.len(), "session hung after {output} output bytes");
+    }
+
+    /// A client that reads nothing must not hold keystrokes back from the shell.
+    #[tokio::test]
+    async fn input_reaches_the_shell_while_the_client_is_not_reading() {
+        let file = std::env::temp_dir().join(format!("hterm-input-{}", uuid::Uuid::new_v4()));
+        let script = format!("read l; echo \"$l\" > {}; sleep 60", file.display());
+        let (cmds, _out_rx, task) = start("/bin/sh", &["-c", &script], 1, AppConfig::default()).await;
+        cmds.send(input(1, "typed\n")).await.unwrap();
+        let arrived = time::timeout(Duration::from_secs(5), async {
+            while std::fs::read_to_string(&file).unwrap_or_default() != "typed\n" {
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let arrived = arrived.await.is_ok();
+        task.abort();
+        let _ = std::fs::remove_file(&file);
+        assert!(arrived);
+    }
+
+    /// While a program doesn't read its input, the browser still hears from
+    /// the server (or it would offer to reconnect), and the acknowledgement
+    /// doesn't claim the stuck paste reached the shell.
+    #[tokio::test]
+    async fn backed_up_input_keeps_acking_without_counting_unwritten_frames() {
+        let (cmds, mut out_rx, task) = start("/bin/sleep", &["60"], WS_OUT_CAP, AppConfig::default()).await;
+        cmds.send(input(1, paste(2560))).await.unwrap();
+        let mut acks = vec![];
+        let _ = time::timeout(Duration::from_millis(2500), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Binary(frame) = msg {
+                    if frame[0] == MSG_ECHO_ACK {
+                        acks.push(u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]));
+                    }
+                }
+            }
+        })
+        .await;
+        task.abort();
+        assert!(acks.len() >= 2, "an ack about every second while backed up: {acks:?}");
+        assert!(acks.iter().all(|&seq| seq == 0), "the paste isn't written yet: {acks:?}");
+    }
+
+    /// Input still queued when its connection drops is written later, so a
+    /// reattaching browser must be told it was taken: resending it would run
+    /// it twice. The new connection's acknowledgements don't count it.
+    #[tokio::test]
+    async fn queued_input_survives_a_reattach_and_is_not_asked_for_again() {
+        let pty = PtySession::spawn("/bin/sleep", &["60".into()], "", "xterm", None, None).unwrap();
+        let mut session = Session::new(pty, "id".into(), &AppConfig::default());
+        let (first, _first_rx) = mpsc::channel(4);
+        session.attach(1, first, None);
+        session.apply(Some(input(1, "one\n")));
+        session.apply(Some(input(1, "two\n")));
+        session.apply(Some(PtyCmd::Detach(1)));
+        let (second, _second_rx) = mpsc::channel(4);
+        session.attach(2, second, Some(0));
+        let Some(Message::Binary(frame)) = session.pending.front() else { panic!("session frame") };
+        assert_eq!(u64::from_be_bytes(frame[12..20].try_into().unwrap()), 2);
+        session.on_written(Ok(4));
+        assert_eq!((session.input.len(), session.echo.received), (1, 0));
+        session.apply(Some(input(2, "three\n")));
+        session.on_written(Ok(4));
+        session.on_written(Ok(6));
+        assert_eq!((session.input.len(), session.echo.received), (0, 1));
+    }
+
+    /// The last output of a shell that exits reaches a slow client, even when
+    /// a key pressed meanwhile can't be written any more.
+    #[tokio::test]
+    async fn the_last_output_survives_a_key_pressed_after_the_exit() {
+        let script = "head -c 200000 /dev/zero | tr '\\0' x; echo END";
+        let (cmds, mut out_rx, _task) = start("/bin/sh", &["-c", script], 1, AppConfig::default()).await;
+        time::sleep(Duration::from_millis(300)).await;
+        cmds.send(input(1, "k")).await.unwrap();
+        let mut output = vec![];
+        let ended = time::timeout(Duration::from_secs(10), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Binary(frame) = msg {
+                    if frame[0] == MSG_OUTPUT {
+                        output.extend_from_slice(&frame[1..]);
+                        let _ = cmds.send(input(1, "k")).await;
+                    }
+                }
+            }
+        });
+        ended.await.expect("the session to end");
+        // The terminal may echo the keys around it.
+        let end = output.windows(3).any(|w| w == b"END");
+        assert!(end && output.len() >= 200_000, "only {} bytes arrived", output.len());
+    }
+
+    #[tokio::test]
+    async fn a_zero_ping_interval_turns_heartbeats_off() {
+        for (ping_interval, expected) in [(0, false), (1, true)] {
+            let cfg = AppConfig { ping_interval, ..Default::default() };
+            let (_cmds, mut out_rx, task) = start("/bin/sleep", &["60"], WS_OUT_CAP, cfg).await;
+            let beat = time::timeout(Duration::from_millis(1500), async {
+                while let Some(msg) = out_rx.recv().await {
+                    if matches!(&msg, Message::Binary(frame) if frame[0] == MSG_HEARTBEAT) {
+                        return;
+                    }
+                }
+                panic!("the session ended");
+            });
+            assert_eq!(beat.await.is_ok(), expected, "interval {ping_interval}");
+            task.abort();
+        }
+    }
+
+    /// Ctrl+C typed behind a paste into a slow reader waits only for what the
+    /// kernel already holds (~64 KiB), not for the rest of the paste: 10k
+    /// lines at a few ms each would take most of a minute.
+    #[tokio::test]
+    async fn ctrl_c_interrupts_a_slow_reader_behind_a_paste() {
+        // Without the trap, bash ignores a Ctrl+C that lands as `sleep` finishes.
+        let slow_reader = "trap 'exit 1' INT; while read l; do sleep 0.001; done";
+        let (cmds, mut out_rx, task) = start("/bin/sh", &["-c", slow_reader], WS_OUT_CAP, AppConfig::default()).await;
+        tokio::spawn(async move { while out_rx.recv().await.is_some() {} });
+        cmds.send(input(1, paste(10 * 1024))).await.unwrap();
+        time::sleep(Duration::from_millis(200)).await;
+        cmds.send(input(1, "\x03")).await.unwrap();
+        // SIGINT ends the reader, and with it the session.
+        assert!(time::timeout(Duration::from_secs(10), task).await.is_ok(), "Ctrl+C waited behind the paste");
     }
 
     #[test]

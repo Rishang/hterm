@@ -4,7 +4,7 @@
 
   let ghosttyPromise;
   /** `/api/config` is fixed for the server's lifetime, so every tab shares one fetch. */
-  let fontConfigPromise;
+  let serverConfigPromise;
 
   function loadGhostty() {
     return ghosttyPromise ||= Ghostty.load(ghosttyWasmUrl);
@@ -15,11 +15,11 @@
   import { onDestroy, onMount } from "svelte";
   import { Terminal } from "ghostty-web";
   import FindBar from "./FindBar.svelte";
-  import { createLocalEcho } from "./localEcho.js";
+  import { createLocalEcho, DEFAULT_LOCAL_ECHO } from "./localEcho.js";
   import { placeContextMenu } from "./contextMenu.js";
 
   /** @type {{ active: boolean, searchActive?: boolean, layoutKey?: string, localEcho?: import("./localEcho.js").LocalEchoMode, oncwd?: (cwd: string) => void, session?: string|null, onsession?: (id: string) => void }} */
-  let { active, searchActive = active, layoutKey = "", localEcho: localEchoMode = "off", oncwd, session = null, onsession } = $props();
+  let { active, searchActive = active, layoutKey = "", localEcho: localEchoMode = DEFAULT_LOCAL_ECHO, oncwd, session = null, onsession } = $props();
 
   const MSG_INPUT = 0, MSG_OUTPUT = 1, MSG_RESIZE = 2, MSG_ERROR = 3, MSG_CWD = 4, MSG_ECHO_ACK = 5;
   const MSG_SESSION = 6, MSG_CLOSE = 7, MSG_HEARTBEAT = 8, MSG_REPLAY = 9;
@@ -41,11 +41,17 @@
   // Each connection gets a fresh shell, but the browser terminal keeps whatever modes the
   // previous program left on. Without this, a TUI that was running when the socket dropped
   // leaves mouse tracking / kitty keys enabled and the new shell prints the reports as text.
-  const MODE_RESET = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l"
+  // Leaving the alternate screen restores the saved cursor, which on the normal
+  // screen is wherever DECSC last put it (the top-left by default): saving the
+  // cursor first keeps the notice below the old output instead of over it.
+  const MODE_RESET = "\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l"
     + "\x1b[?2004l\x1b[?2026l\x1b[?1l\x1b>\x1b[?25h\x1b[?7h\x1b[<99u\x1b[>4m\x1b7\x1b[r\x1b8\x1b[0m";
   const DEFAULT_FONT_FAMILY = "'JetBrainsMono Nerd Font', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'FiraMono Nerd Font', 'Noto Sans Mono', monospace";
   const DEFAULT_FONT_SIZE = 15;
   const MAX_FIND_MATCHES = 10000;
+  /** The server acknowledges every input frame within ~50 ms plus the round
+   * trip (MSG_ECHO_ACK), so this long without any reply means the link stalled. */
+  const STALL_MIN_MS = 2000;
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
   const decoder = new TextDecoder();
@@ -69,7 +75,7 @@
   let ws = null;
   let reconnectDelay = RECONNECT_DELAY_MS;
   /** Pending `setTimeout` ids, keyed by purpose. @type {Record<string, number|null>} */
-  const timers = { reconnect: null, initialFit: null, ptyResize: null, shiftSelection: null, echoTimeout: null, watchdog: null };
+  const timers = { reconnect: null, initialFit: null, ptyResize: null, shiftSelection: null, echoTimeout: null, stall: null, watchdog: null };
   /** Pending `requestAnimationFrame` ids, keyed by purpose. @type {Record<string, number|null>} */
   const rafs = { flush: null, fit: null, echo: null };
   /** Typed-character predictions for this terminal (see localEcho.js). @type {ReturnType<typeof createLocalEcho>|null} */
@@ -78,6 +84,11 @@
   let echoView = $state(null);
   /** Teardown callbacks for everything registered during initialization. @type {(() => void)[]} */
   const cleanups = [];
+  /** Input went out and nothing has come back for a while (see STALL_MIN_MS). */
+  let stalled = $state(false);
+  /** Whether the server writes input to the shell; in read-only mode it
+   * acknowledges nothing, so a stall can't be told apart. */
+  let writable = false;
   /** @type {Uint8Array[]} */
   let pendingOutput = [];
   let pendingOutputBytes = 0;
@@ -89,6 +100,7 @@
   let sessionId = session;
   /** Bytes of output received from this session, so a reattach sends only what's missing. */
   let outputReceived = 0;
+  /** The server's heartbeat interval; 0 when it sends none. */
   let heartbeatMs = 5000;
   /** When this terminal last sent a heartbeat. */
   let lastBeatAt = 0;
@@ -631,12 +643,20 @@
     const body = typeof payload === "string" ? encoder.encode(payload) : payload;
     if (!body) {
       ws.send(new Uint8Array([type]));
-      return true;
+    } else {
+      const msg = new Uint8Array(1 + body.length);
+      msg[0] = type;
+      msg.set(body, 1);
+      ws.send(msg);
     }
-    const msg = new Uint8Array(1 + body.length);
-    msg[0] = type;
-    msg.set(body, 1);
-    ws.send(msg);
+    // The first input without a reply since the last message starts the clock.
+    if (type === MSG_INPUT && writable) {
+      if (timers.stall === null) {
+        stallBuffered = 0;
+        setTimer("stall", checkStall, stallDelay());
+      }
+      stallBuffered = Math.max(stallBuffered, ws.bufferedAmount);
+    }
     return true;
   }
 
@@ -668,6 +688,41 @@
     }
     unconfirmed.splice(0, done);
     if (confirmed >= inputSeq) inputGap = false;
+  }
+
+  /** Most input still waiting to upload since the stall clock started. */
+  let stallBuffered = 0;
+
+  function stallDelay() {
+    return Math.max(STALL_MIN_MS, 4 * (echoPredictor?.rtt || 0));
+  }
+
+  /** The server can't answer a frame it hasn't received: while a big paste is
+   * still uploading, and the upload is moving, keep waiting. */
+  function checkStall() {
+    const buffered = ws?.bufferedAmount ?? 0;
+    if (buffered > 0 && buffered < stallBuffered) {
+      stallBuffered = buffered;
+      setTimer("stall", checkStall, stallDelay());
+    } else {
+      stalled = true;
+    }
+  }
+
+  function clearStall() {
+    clearTimer("stall");
+    stalled = false;
+  }
+
+  /** Give up on a stalled socket now: a dead link may take minutes to close
+   * on its own. The next connection reattaches to the same shell, and resends
+   * the input the server didn't get. */
+  function reconnectNow() {
+    const socket = ws;
+    ws = null;
+    if (socket) { socket.onclose = null; socket.close(); }
+    connect();
+    term?.focus();
   }
 
   /** Input that isn't typed keys. Local echo counts every input frame, since
@@ -821,6 +876,7 @@
     const socket = new WebSocket(sessionUrl());
     ws = socket;
     takenOver = false;
+    clearStall();
     socket.binaryType = "arraybuffer";
     socket.onopen = () => {
       if (disposed || ws !== socket) { socket.close(); return; }
@@ -834,6 +890,7 @@
     };
     socket.onmessage = (e) => {
       if (disposed || ws !== socket || typeof e.data === "string") return;
+      clearStall(); // any frame shows the link is alive
       const data = new Uint8Array(e.data);
       if (!data.length) return;
       armWatchdog(socket);
@@ -841,7 +898,7 @@
       // its heartbeat while output fills the queue, but still needs to hear
       // from a live client.
       const now = performance.now();
-      if (now - lastBeatAt >= heartbeatMs / 2) {
+      if (heartbeatMs && now - lastBeatAt >= heartbeatMs / 2) {
         lastBeatAt = now;
         sendBinary(MSG_HEARTBEAT);
       }
@@ -886,6 +943,7 @@
       if (ws !== socket) return;
       ws = null;
       clearTimer("watchdog");
+      clearStall();
       if (disposed) return;
       if (e.code === CLOSE_TAKEN_OVER) {
         // Reconnecting would take it back, and the other window would do the same.
@@ -907,7 +965,8 @@
    * follows starts, and how many input frames it has applied. */
   function attached(flags, heartbeatSecs, replayFrom, inputsApplied, id) {
     const resumed = (flags & SESSION_RESUMED) !== 0;
-    heartbeatMs = Math.max(1, heartbeatSecs) * 1000;
+    heartbeatMs = heartbeatSecs * 1000;
+    armWatchdog(ws);
     if (!resumed && sessionId) {
       // The shell ended while detached (it exited, or nobody came back in time).
       writeOutput(`${MODE_RESET}\r\n\x1b[2m[reconnected: new shell]\x1b[0m\r\n`);
@@ -931,6 +990,7 @@
   /** Reconnect when the socket goes quiet: through a tunnel a dead connection
    * can stay "open" for minutes, swallowing keys. */
   function armWatchdog(socket) {
+    if (!heartbeatMs) { clearTimer("watchdog"); return; } // turned off on the server
     setTimer("watchdog", () => {
       if (ws !== socket) return;
       ws = null;
@@ -997,21 +1057,23 @@
     };
   }
 
-  /** Server theme configuration is optional; fall back to the editor's coding-font stack. */
-  function fetchFontConfig() {
-    return fontConfigPromise ||= (async () => {
+  /** Server theme configuration is optional; fall back to the editor's coding-font
+   * stack. Unknown `writable` turns stall detection off rather than risk false alarms. */
+  function fetchServerConfig() {
+    return serverConfigPromise ||= (async () => {
       try {
         const res = await fetch(`${basePath}/api/config`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const { theme = {} } = await res.json();
-        return {
+        const { theme = {}, writable = false } = await res.json();
+        const font = {
           ...(theme.fontFamily ? { fontFamily: theme.fontFamily } : {}),
           ...(theme.fontSize ? { fontSize: theme.fontSize } : {}),
         };
+        return { font, writable: !!writable };
       } catch {
         // Not cached: the next tab retries instead of keeping the fallback font.
-        fontConfigPromise = null;
-        return {};
+        serverConfigPromise = null;
+        return { font: {}, writable: false };
       }
     })();
   }
@@ -1059,14 +1121,15 @@
   async function initializeTerminal(signal) {
     try {
       // In parallel: serially the wasm download waits a full round trip for the config.
-      const [fontConfig, ghostty] = await Promise.all([fetchFontConfig(), loadGhostty()]);
+      const [serverConfig, ghostty] = await Promise.all([fetchServerConfig(), loadGhostty()]);
       if (signal.aborted || disposed) return;
+      writable = serverConfig.writable;
       term = new Terminal({
         ghostty,
         cursorBlink: active, cursorStyle: "bar", scrollback: 3000,
         fontFamily: DEFAULT_FONT_FAMILY,
         fontSize: DEFAULT_FONT_SIZE,
-        ...fontConfig,
+        ...serverConfig.font,
         theme: terminalTheme(),
       });
       term.open(container);
@@ -1169,6 +1232,12 @@
   {#if blockSelection}
     <div class="term-block-selection" style={blockSelectionStyle()}></div>
   {/if}
+  {#if stalled}
+    <div class="term-stalled" role="status">
+      No reply from the server
+      <button type="button" onclick={reconnectNow}>Reconnect</button>
+    </div>
+  {/if}
   {#if terminalError}
     <div class="term-error" role="alert">{terminalError}</div>
   {/if}
@@ -1214,6 +1283,30 @@
     z-index: 10;
     pointer-events: none;
     background: var(--terminal-selection-overlay);
+  }
+  .term-stalled {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 4px 10px;
+    font-size: 12px;
+    color: var(--text-bright);
+    background: var(--bg-surface-strong);
+    border: 1px solid var(--status-disconnected);
+    border-radius: 4px;
+  }
+  .term-stalled button {
+    padding: 2px 8px;
+    font: inherit;
+    color: var(--text-bright);
+    background: var(--bg-surface-stronger);
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    cursor: pointer;
   }
   .term-error {
     position: absolute;

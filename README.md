@@ -307,8 +307,8 @@ one byte, `1` while the program reading the terminal hides input), `0x06`
 session (server → client, first on every connection; flags byte with `1` =
 reattached and `2` = part of the missed output is gone, big-endian u16
 heartbeat seconds, big-endian u64 offset in the session's output where the
-replay that follows starts, big-endian u64 count of input frames the shell
-has applied so far, then the session id), `0x07` end the shell (client → server,
+replay that follows starts, big-endian u64 count of input frames the server
+has taken so far, then the session id), `0x07` end the shell (client → server,
 when its tab is closed), and `0x08` heartbeat (server → client every heartbeat
 interval; the client sends one at most every half interval while it receives
 anything), and `0x09` replayed output (server → client; like `0x01`, but sent
@@ -494,7 +494,7 @@ OPTIONS:
     # Routing
     -b, --base-path <PATH>         URL prefix for reverse proxy
     -I, --index <PATH>             Custom index.html
-    -P, --ping-interval <SECS>     Heartbeat interval; 3 missed ones drop a dead connection [default: 5]
+    -P, --ping-interval <SECS>     Heartbeat interval; 3 missed ones drop a dead connection, 0 = none [default: 5]
         --detach-timeout <SECS>    Keep a shell this long after its connection drops [default: 300; 0 = end it]
 
     # Privilege Drop
@@ -510,13 +510,13 @@ OPTIONS:
     -d, --debug                    Debug logging
 
     # Configuration
-    --config <PATH>                Config file [default: config.json]
+    --config <PATH>                Config file [default: config.json, if it exists]
 ```
 </details>
 
 ### 📄 **Configuration File**
 
-Create `config.json` for persistent settings:
+Create `config.json` for persistent settings. hterm refuses to start if the file has a mistake, or if a `--config` file is missing, because the login it sets would otherwise be skipped:
 
 ```json
 {

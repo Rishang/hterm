@@ -70,6 +70,8 @@ impl PtySession {
                 // detects EOF when the shell exits.
                 drop(master);
 
+                reset_signals();
+
                 unsafe {
                     // Detach from any existing session and become the leader of a new one.
                     libc::setsid();
@@ -192,29 +194,27 @@ impl PtySession {
         }
     }
 
-    /// Write all of `data` to the PTY master, delivering it to the shell as
-    /// if typed.  Retries on partial writes so no keystrokes are silently lost
-    /// when the kernel's PTY buffer is full.
-    pub async fn write(&self, data: &[u8]) -> io::Result<usize> {
-        let mut written = 0;
-        while written < data.len() {
+    /// Write as much of `data` to the PTY master as the kernel takes now,
+    /// delivering it to the shell as if typed; waits until it takes some.
+    /// Returns the bytes written. Cancel safe: nothing is written unless the
+    /// future completes, so it can race PTY reads in a `select!`. Callers
+    /// must not await a whole large write while not reading: a program that
+    /// echoes its input (`cat`) stops reading once its output backs up.
+    pub async fn write_some(&self, data: &[u8]) -> io::Result<usize> {
+        loop {
             let mut guard = self.master.ready(Interest::WRITABLE).await?;
             match guard.try_io(|fd| {
-                let remaining = &data[written..];
-                let n =
-                    unsafe { libc::write(fd.as_raw_fd(), remaining.as_ptr() as *const libc::c_void, remaining.len()) };
+                let n = unsafe { libc::write(fd.as_raw_fd(), data.as_ptr() as *const libc::c_void, data.len()) };
                 if n < 0 {
                     Err(io::Error::last_os_error())
                 } else {
                     Ok(n as usize)
                 }
             }) {
-                Ok(Ok(n)) => written += n,
-                Ok(Err(e)) => return Err(e),
+                Ok(result) => return result,
                 Err(_would_block) => continue,
             }
         }
-        Ok(written)
     }
 
     /// The shell's current working directory, or `None` if it cannot be read.
@@ -287,5 +287,42 @@ impl Drop for PtySession {
             }
             Ok(_) => {} // already reaped
         }
+    }
+}
+
+/// Undo signal settings the shell would inherit through `execve`. Ignored
+/// signals stay ignored in every program it starts, and a shell can't turn them
+/// back on: Rust ignores SIGPIPE (`yes | head` would not stop), a script
+/// starting `hterm &` ignores SIGINT (Ctrl+C would do nothing), and `nohup`
+/// ignores SIGHUP (closing the terminal would leave its programs running).
+fn reset_signals() {
+    use Signal::*;
+    for sig in [SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU] {
+        // Can only fail for an invalid signal.
+        let _ = unsafe { signal::signal(sig, signal::SigHandler::SigDfl) };
+    }
+    let _ = signal::SigSet::empty().thread_set_mask();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The test runner ignores SIGPIPE itself, as every Rust program does.
+    #[tokio::test]
+    async fn a_shell_starts_with_no_signals_ignored_or_blocked() {
+        let script = "grep -E 'Sig(Ign|Blk)' /proc/self/status; echo END".to_string();
+        let pty = PtySession::spawn("/bin/sh", &["-c".into(), script], "", "xterm", None, None).unwrap();
+        let (mut out, mut buf) = (String::new(), [0; 1024]);
+        while !out.contains("END") {
+            let n = pty.read(&mut buf).await.unwrap();
+            out.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let masks: Vec<u64> = out
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(_, mask)| u64::from_str_radix(mask.trim(), 16).unwrap())
+            .collect();
+        assert_eq!(masks, [0, 0], "{out}");
     }
 }
