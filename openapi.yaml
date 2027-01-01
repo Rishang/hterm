@@ -320,6 +320,7 @@ paths:
         - `0x01`: Output (server → client, PTY output)
         - `0x02`: Resize (client → server, cols u16 BE, rows u16 BE)
         - `0x04`: Current working directory (server → client, UTF-8 absolute path).
+          On Windows, always the directory the shell started in.
           Sent when available after the session starts and after output flushes only
           when the shell directory changes; clients must treat it as a control frame.
         - `0x05`: Echo acknowledgement (server → client, input frame count u32 BE,
@@ -880,8 +881,7 @@ paths:
         Watches are non-recursive and bounded to 512 active directories per
         session and 32 sessions total; closing a stream releases its watches.
         The session-specific endpoint
-        is valid only while its SSE stream remains connected. Requires Linux
-        inotify.
+        is valid only while its SSE stream remains connected.
       tags:
         - terminal
       security:

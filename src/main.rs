@@ -1,6 +1,7 @@
 mod config;
 mod lsp;
 mod mcp;
+mod paths;
 mod pty;
 mod rest;
 mod tools;
@@ -207,6 +208,12 @@ async fn main() {
     apply_cli_overrides(&mut cfg, cli);
 
     // ── Validation ────────────────────────────────────────────────────────────
+    #[cfg(windows)]
+    if cfg.uid.is_some() || cfg.gid.is_some() || !cfg.unix_socket.is_empty() {
+        // Refused rather than ignored: both are there to limit who can do what.
+        tracing::error!("uid, gid and the Unix socket are not supported on Windows");
+        std::process::exit(1);
+    }
     if !Path::new(&cfg.shell).exists() {
         tracing::error!("Shell not found: {}", cfg.shell);
         std::process::exit(1);
@@ -214,6 +221,13 @@ async fn main() {
     if !cfg.cwd.is_empty() && !Path::new(&cfg.cwd).is_dir() {
         tracing::error!("Working directory not valid: {}", cfg.cwd);
         std::process::exit(1);
+    }
+    if !cfg.cwd.is_empty() {
+        // The file API only takes absolute paths.
+        if let Some(path) = std::path::absolute(&cfg.cwd).ok().and_then(|path| path.into_os_string().into_string().ok())
+        {
+            cfg.cwd = path;
+        }
     }
 
     if cfg.ssl && (cfg.ssl_cert.is_empty() || cfg.ssl_key.is_empty()) {
@@ -260,9 +274,9 @@ async fn main() {
             writable: cfg.writable,
             url_arg: cfg.url_arg,
             cwd: if cfg.cwd.is_empty() {
-                std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "/".to_string())
+                std::env::current_dir().map(|p| paths::to_wire(&p)).unwrap_or_else(|_| "/".to_string())
             } else {
-                cfg.cwd.clone()
+                paths::to_wire(Path::new(&cfg.cwd))
             },
         })
         .unwrap()
@@ -360,9 +374,6 @@ async fn main() {
     serve_tcp(app, &cfg, shutdown_rx).await;
 }
 
-// ── Unix domain socket server ─────────────────────────────────────────────────
-
-#[cfg(unix)]
 /// Overlays explicitly passed CLI flags onto the loaded JSON config.
 #[rustfmt::skip] // aligned table: one flag per row
 fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
@@ -394,6 +405,9 @@ fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
     if let Some(k) = cli.ssl_key       { cfg.ssl_key       = k; }
 }
 
+// ── Unix domain socket server ─────────────────────────────────────────────────
+
+#[cfg(unix)]
 async fn serve_unix(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     use tokio::net::UnixListener;
 
@@ -515,6 +529,7 @@ async fn serve_tcp(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch
 /// outbound queue is (`WS_OUT_CAP`). Past this the socket stops taking writes,
 /// so a slow client backpressures the shell instead. 32 KiB keeps two output
 /// frames ready for when ACKs arrive, enough to keep the link full.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TCP_UNSENT_LIMIT: i32 = 32 * 1024;
 
 /// Sets `TCP_NOTSENT_LOWAT` on the listener; Linux copies it to every accepted
@@ -651,6 +666,34 @@ struct ExecResponse {
     status: Option<i32>,
 }
 
+/// `shell` running one command.
+#[cfg(not(windows))]
+fn shell_command(shell: &str, cmd: &str) -> Command {
+    let mut command = Command::new(shell);
+    command.arg("-c").arg(cmd);
+    command
+}
+
+/// `shell` running one command, with UTF-8 output: PowerShell and cmd write to
+/// pipes in the console's code page otherwise. It gets a console of its own, so
+/// that this doesn't change the one hterm runs in.
+#[cfg(windows)]
+fn shell_command(shell: &str, cmd: &str) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let name = Path::new(shell).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut command = Command::new(shell);
+    command.creation_flags(CREATE_NO_WINDOW);
+    match name.as_str() {
+        // cmd has no -c, and takes the rest of the line as it is.
+        "cmd" => command.raw_arg(format!("/d /s /c \"chcp 65001 >nul & {cmd}\"")),
+        "powershell" | "pwsh" => {
+            command.arg("-c").arg(format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {cmd}"))
+        }
+        _ => command.arg("-c").arg(cmd),
+    };
+    command
+}
+
 async fn serve_exec(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     headers: HeaderMap,
@@ -667,19 +710,8 @@ async fn serve_exec(
             .into_response();
     }
 
-    let mut command = Command::new(&cfg.shell);
-    command.arg("-c");
-    command.arg(&payload.cmd);
-
-    // Attempt privilege drop to match CLI
-    #[cfg(unix)]
-    if let Some(uid) = cfg.uid {
-        command.uid(uid);
-    }
-    #[cfg(unix)]
-    if let Some(gid) = cfg.gid {
-        command.gid(gid);
-    }
+    let mut command = shell_command(&cfg.shell, &payload.cmd);
+    tools::run_as_configured_user(&mut command, cfg);
 
     // Set cwd
     if !cfg.cwd.is_empty() {

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
+use crate::paths::{percent_encode, safe_path, search_root, to_wire, wire_lines};
 use crate::tools;
 use crate::ws::AppState;
 
@@ -47,6 +48,18 @@ pub async fn list_files_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let dir = q.path.unwrap_or_else(|| "/".to_string());
+    #[cfg(windows)]
+    if dir == "/" {
+        let drives = crate::paths::drives().into_iter();
+        let entries: Vec<_> =
+            drives.map(|path| FileEntry { name: path[1..].to_string(), path, is_dir: true }).collect();
+        return (StatusCode::OK, Json(entries)).into_response();
+    }
+    #[cfg(windows)]
+    let Some(path) = safe_path(&dir) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid path" }))).into_response();
+    };
+    #[cfg(not(windows))]
     let path = Path::new(&dir);
 
     let mut rd = match tokio::fs::read_dir(path).await {
@@ -69,7 +82,7 @@ pub async fn list_files_handler(
         };
         let name = entry.file_name().to_string_lossy().to_string();
         let is_dir = entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false);
-        let path = entry.path().to_string_lossy().to_string();
+        let path = to_wire(&entry.path());
         entries.push(FileEntry { name, path, is_dir });
     }
 
@@ -137,11 +150,17 @@ fn exists() -> axum::response::Response {
     (StatusCode::CONFLICT, "destination already exists").into_response()
 }
 
-/// Same inode, so writing one truncates the other (also true for hard links
-/// and for a symlink followed by `metadata`).
-fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
+/// Both paths lead to one file, so writing one truncates the other (also true
+/// for hard links and symlinks). `false` if either doesn't exist.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino()));
+        matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+    }
+    #[cfg(not(unix))]
+    same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 fn readonly() -> axum::response::Response {
@@ -160,7 +179,7 @@ pub async fn create_file_handler(
         return readonly();
     }
 
-    let Some(path) = tools::safe_path(&req.path) else {
+    let Some(path) = safe_path(&req.path) else {
         return bad("invalid path");
     };
     if req.kind == "folder" {
@@ -181,6 +200,28 @@ pub async fn create_file_handler(
     }
 }
 
+/// Whether renaming `src` to `dst` only changes the case of a name, on a file
+/// system that ignores case: `a` then already "exists" as `A`. Links are not
+/// followed, so a link named like its target still counts as another file.
+async fn only_changes_case(src: &Path, dst: &Path) -> bool {
+    if src.to_string_lossy().to_lowercase() != dst.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    let (src, dst) = (src.to_path_buf(), dst.to_path_buf());
+    let same_entry = move || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |p: &Path| std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino(), m.nlink()));
+            // Two hard links share all of these. Where case counts, they are two files.
+            matches!((id(&src), id(&dst)), (Ok(a), Ok(b)) if a == b && (a.2 == 1 || src.is_dir()))
+        }
+        #[cfg(not(unix))]
+        same_file(&src, &dst)
+    };
+    tokio::task::spawn_blocking(same_entry).await.unwrap_or(false)
+}
+
 pub async fn rename_file_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -195,17 +236,20 @@ pub async fn rename_file_handler(
     }
 
     let src = format!("/{}", tail);
-    let Some(src_path) = tools::safe_path(&src) else {
+    let Some(src_path) = safe_path(&src) else {
         return bad("invalid source path");
     };
-    let Some(dst_path) = tools::safe_path(&req.new_path) else {
+    let Some(dst_path) = safe_path(&req.new_path) else {
         return bad("invalid dest path");
     };
     if dst_path == src_path {
         return StatusCode::OK.into_response();
     }
     // rename(2) silently replaces an existing file, so refuse unless asked.
-    if !req.overwrite && tokio::fs::symlink_metadata(&dst_path).await.is_ok() {
+    if !req.overwrite
+        && !only_changes_case(&src_path, &dst_path).await
+        && tokio::fs::symlink_metadata(&dst_path).await.is_ok()
+    {
         return exists();
     }
     if let Some(parent) = dst_path.parent() {
@@ -232,7 +276,7 @@ pub async fn delete_file_handler(
     }
 
     let p = format!("/{}", tail);
-    let Some(path) = tools::safe_path(&p) else {
+    let Some(path) = safe_path(&p) else {
         return bad("invalid path");
     };
     let result = tokio::task::spawn_blocking(move || {
@@ -273,7 +317,7 @@ pub async fn read_file_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
 
-    let Some(path) = q.path.as_deref().and_then(tools::safe_path) else {
+    let Some(path) = q.path.as_deref().and_then(safe_path) else {
         return bad("invalid path");
     };
 
@@ -309,23 +353,30 @@ pub async fn copy_file_handler(
         return readonly();
     }
 
-    let Some(src) = tools::safe_path(&req.src) else {
+    let Some(src) = safe_path(&req.src) else {
         return bad("invalid src path");
     };
-    let Some(dst) = tools::safe_path(&req.dst) else {
+    let Some(dst) = safe_path(&req.dst) else {
         return bad("invalid dst path");
     };
     let src_meta = match tokio::fs::metadata(&src).await {
         Ok(meta) => meta,
         Err(e) => return bad(e),
     };
-    if src_meta.is_dir() && (dst == src || dst.starts_with(&src)) {
+    let (from, to, is_dir) = (src.clone(), dst.clone(), src_meta.is_dir());
+    let compared = tokio::task::spawn_blocking(move || {
+        // By file, not by name: macOS and Windows ignore case, so `Dir` is also `dir`.
+        (same_file(&from, &to), is_dir && to.ancestors().any(|dir| same_file(&from, dir)))
+    });
+    let Ok((same, into_itself)) = compared.await else {
+        return bad("could not compare source and destination");
+    };
+    if into_itself {
         return bad("cannot copy a directory into itself");
     }
-    if let Ok(dst_meta) = tokio::fs::symlink_metadata(&dst).await {
+    if tokio::fs::symlink_metadata(&dst).await.is_ok() {
         // Copying a file onto itself would truncate it to zero bytes.
-        let target = tokio::fs::metadata(&dst).await.unwrap_or(dst_meta);
-        if same_file(&src_meta, &target) {
+        if same {
             return bad("source and destination are the same file");
         }
         if !req.overwrite {
@@ -356,10 +407,8 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     } else {
         // A same-inode destination inside a merged directory would be truncated.
-        if let Ok(dst_meta) = std::fs::metadata(dst) {
-            if same_file(&std::fs::metadata(src)?, &dst_meta) {
-                return Ok(());
-            }
+        if same_file(src, dst) {
+            return Ok(());
         }
         std::fs::copy(src, dst)?;
     }
@@ -423,7 +472,7 @@ pub async fn download_file_handler(
     let mut paths = Vec::with_capacity(raw.len());
     let mut single_file_len = None;
     for raw_path in &raw {
-        let Some(path) = tools::safe_path(raw_path) else {
+        let Some(path) = safe_path(raw_path) else {
             return bad("invalid path");
         };
         let meta = match tokio::fs::metadata(&path).await {
@@ -487,7 +536,7 @@ pub async fn download_file_handler(
 fn content_disposition(name: &str) -> String {
     let fallback: String =
         name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
-    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", tools::percent_encode(name.as_bytes(), b""))
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", percent_encode(name.as_bytes(), b""))
 }
 
 // ── Upload ────────────────────────────────────────────────────────────────────
@@ -516,7 +565,7 @@ pub async fn upload_file_handler(
         return readonly();
     }
 
-    let Some(path) = tools::safe_path(&q.path) else {
+    let Some(path) = safe_path(&q.path) else {
         return bad("invalid path");
     };
     match tools::write_upload(&path, q.overwrite, tools::MAX_UPLOAD_FILE, body.into_data_stream()).await {
@@ -583,6 +632,9 @@ const MAX_SEARCH_LINES: usize = 2001;
 const MAX_INDEX_FILES: usize = 200_000;
 const SEARCH_TIMEOUT_SECS: u64 = 60;
 
+/// Makes rg and fd print `/` between names, as the browser expects.
+const SEPARATOR: &str = "--path-separator=/";
+
 /// Run the first of `candidates` that is installed and return its index, up to
 /// `max_lines` of stdout, and its exit code when it finished on its own (a
 /// command stopped at the line or byte cap has none). Lines are never cut short.
@@ -597,14 +649,7 @@ async fn first_installed_lines(
     for (i, (program, args)) in candidates.iter().enumerate() {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        #[cfg(unix)]
-        if let Some(uid) = cfg.uid {
-            cmd.uid(uid);
-        }
-        #[cfg(unix)]
-        if let Some(gid) = cfg.gid {
-            cmd.gid(gid);
-        }
+        tools::run_as_configured_user(&mut cmd, cfg);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -653,17 +698,20 @@ pub async fn find_files_handler(State(state): State<Arc<AppState>>, headers: Hea
     } else {
         cfg.cwd.clone()
     };
+    let root = search_root(Path::new(&root));
     let mut find = vec![root.clone(), "-type".into(), "f".into()];
     for dir in [".git", "node_modules", "dist", "target"] {
         find.extend(["-not".into(), "-path".into(), format!("*/{dir}/*")]);
     }
     let candidates = [
-        ("rg", vec!["--files".into(), root.clone()]),
-        ("fd", vec!["-t".into(), "f".into(), ".".into(), root]),
+        ("rg", vec!["--files".into(), SEPARATOR.into(), root.clone()]),
+        ("fd", vec!["-t".into(), "f".into(), SEPARATOR.into(), ".".into(), root]),
         ("find", find),
     ];
-    match first_installed_lines(cfg, &candidates, MAX_INDEX_FILES).await {
-        Ok((_, out, _)) => (StatusCode::OK, out).into_response(),
+    // Windows has an unrelated `find`.
+    let candidates = if cfg!(windows) { &candidates[..2] } else { &candidates[..] };
+    match first_installed_lines(cfg, candidates, MAX_INDEX_FILES).await {
+        Ok((_, out, _)) => (StatusCode::OK, wire_lines(out)).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -696,18 +744,19 @@ pub async fn search_files_handler(
     if !tools::check_auth(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(root) = tools::safe_path(&q.root) else {
+    let Some(root) = safe_path(&q.root) else {
         return bad("invalid root");
     };
     if q.query.is_empty() {
         return bad("empty query");
     }
-    let root = root.to_string_lossy().into_owned();
+    let root = search_root(&root);
     let globs = |raw: &str| raw.split([',', ' ', '\t', '\n']).filter(|g| !g.is_empty()).map(str::to_string).collect();
     let (includes, excludes): (Vec<String>, Vec<String>) = (globs(&q.include), globs(&q.exclude));
 
     let mut rg: Vec<String> =
         ["--line-number", "--column", "--no-heading", "--color", "never", "--hidden"].map(String::from).into();
+    rg.push(SEPARATOR.into());
     for dir in SEARCH_EXCLUDED_DIRS {
         rg.extend(["--glob".into(), format!("!**/{dir}/**")]);
     }
@@ -748,7 +797,8 @@ pub async fn search_files_handler(
         Ok((tool, out, code)) => {
             let marker = if tool == 0 { "__RG__" } else { "__GREP__" };
             let truncated = if code.is_none() { "true" } else { "false" };
-            (StatusCode::OK, [("x-hterm-truncated", truncated)], format!("{marker}\n{out}")).into_response()
+            (StatusCode::OK, [("x-hterm-truncated", truncated)], format!("{marker}\n{}", wire_lines(out)))
+                .into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -777,6 +827,28 @@ mod download_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Only a name that differs in case, and is the same entry, may skip the overwrite check.
+    #[tokio::test]
+    async fn a_file_named_like_another_is_not_a_case_change() {
+        let root = std::env::temp_dir().join(format!("hterm-case-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (lower, upper) = (root.join("a.txt"), root.join("A.txt"));
+        std::fs::write(&lower, "keep").unwrap();
+        let ignores_case = upper.exists();
+        assert_eq!(only_changes_case(&lower, &upper).await, ignores_case);
+        assert!(!only_changes_case(&lower, &root.join("b.txt")).await);
+        #[cfg(unix)]
+        if !ignores_case {
+            std::os::unix::fs::symlink(&lower, &upper).unwrap();
+            assert!(!only_changes_case(&upper, &lower).await, "a link to the file");
+            std::fs::remove_file(&upper).unwrap();
+            std::fs::hard_link(&lower, &upper).unwrap();
+            assert!(!only_changes_case(&upper, &lower).await, "a hard link to the file");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn search_falls_back_past_missing_programs_and_caps_lines() {
         let cfg = crate::config::AppConfig::default();
@@ -788,6 +860,7 @@ mod download_tests {
     }
 
     /// A command that is still writing at the byte cap is stopped, not waited for.
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_past_the_byte_cap_ends_the_command() {
         let cfg = crate::config::AppConfig::default();

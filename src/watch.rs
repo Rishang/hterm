@@ -1,19 +1,19 @@
-//! Filesystem change notifications for the file explorer — inotify over SSE.
+//! Filesystem change notifications for the file explorer — native watchers over SSE.
 //!
 //! The browser opens one persistent stream at GET `/api/files/watch` and POSTs
-//! the set of directories its tree currently has expanded. The kernel wakes the
+//! the set of directories its tree currently has expanded. The OS wakes the
 //! session task only when one of those directories actually changes, so an idle
 //! session costs no CPU, no syscalls, and no polling traffic. This is why the
 //! explorer notices `rm`/`mv`/`touch` typed in a terminal tab without the UI
 //! ever asking "did anything change?".
 //!
 //! Watches are **non-recursive and demand-driven**: only the expanded
-//! directories are watched. A recursive watch on a project root would cost
+//! directories are reported. A recursive watch on a project root would cost
 //! thousands of kernel watch descriptors for `node_modules`/`target` and report
 //! churn nobody is looking at. `MAX_WATCHES` bounds the set regardless.
 //!
-//! One inotify instance multiplexes every watch for a session, so the per-session
-//! cost is a single file descriptor plus one kernel watch per visible directory.
+//! The watching itself is per platform: inotify on Linux, and the `notify` crate
+//! (FSEvents, ReadDirectoryChangesW) on macOS and Windows.
 
 use axum::{
     extract::{Query, State},
@@ -25,16 +25,12 @@ use axum::{
     Json,
 };
 use futures::stream::Stream;
-use nix::errno::Errno;
-use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, WatchDescriptor};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
-use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Duration, Instant};
 use tokio_stream::wrappers::ReceiverStream;
@@ -42,6 +38,16 @@ use uuid::Uuid;
 
 use crate::tools;
 use crate::ws::AppState;
+
+#[cfg(target_os = "linux")]
+mod inotify;
+#[cfg(not(target_os = "linux"))]
+mod native;
+
+#[cfg(target_os = "linux")]
+use inotify::Watches;
+#[cfg(not(target_os = "linux"))]
+use native::Watches;
 
 /// Upper bound on kernel watch descriptors per session. Deep trees stop adding
 /// watches here rather than exhausting `fs.inotify.max_user_watches`.
@@ -52,20 +58,6 @@ const MAX_SESSIONS: usize = 32;
 /// coalesced into a single SSE message. The deadline is set once per burst, not
 /// extended per event, so sustained write activity still reports on schedule.
 const DEBOUNCE: Duration = Duration::from_millis(150);
-
-/// Directory-level mutations the explorer tree can actually render.
-///
-/// The tree shows names and types only, so writes and attribute changes
-/// (`IN_MODIFY`, `IN_CLOSE_WRITE`, `IN_ATTRIB`) are left out: a log or a build
-/// would otherwise make the browser list the directory again several times a second.
-/// `IN_ONLYDIR` makes a watch on a non-directory an error instead of a surprise.
-const WATCH_FLAGS: AddWatchFlags = AddWatchFlags::IN_CREATE
-    .union(AddWatchFlags::IN_DELETE)
-    .union(AddWatchFlags::IN_MOVED_FROM)
-    .union(AddWatchFlags::IN_MOVED_TO)
-    .union(AddWatchFlags::IN_DELETE_SELF)
-    .union(AddWatchFlags::IN_MOVE_SELF)
-    .union(AddWatchFlags::IN_ONLYDIR);
 
 /// Filenames whose churn would wake the UI without changing what it shows.
 ///
@@ -81,149 +73,11 @@ fn is_noise(name: &str) -> bool {
         || name.starts_with("4913") // Vim's atomic-write probe file
 }
 
-/// `AsyncFd` needs `AsRawFd`; nix's `Inotify` only exposes `AsFd`. This newtype
-/// bridges the two and keeps ownership of the fd, so dropping the session task
-/// closes the instance and the kernel releases every watch it held.
-struct WatchFd(Inotify);
-
-impl AsRawFd for WatchFd {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0.as_fd().as_raw_fd()
-    }
-}
-
-/// The watch set for one session: an inotify instance plus the descriptor
-/// bookkeeping needed to map an event back to the directory the UI asked about.
-struct Watches {
-    fd: AsyncFd<WatchFd>,
-    by_path: HashMap<String, WatchDescriptor>,
-    by_wd: HashMap<WatchDescriptor, HashSet<String>>,
-}
-
-impl Watches {
-    fn new() -> Result<Self, Errno> {
-        // IN_NONBLOCK is required: AsyncFd must never block the runtime thread.
-        let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
-        // SAFETY: WatchFd owns the inotify fd, which stays open until the AsyncFd drops it.
-        let fd = unsafe { AsyncFd::register(WatchFd(inotify)) }
-            .map_err(|e| Errno::from_raw(std::io::Error::from(e).raw_os_error().unwrap_or(Errno::EINVAL as i32)))?;
-        Ok(Self { fd, by_path: HashMap::new(), by_wd: HashMap::new() })
-    }
-
-    /// Make the watch set exactly `desired`, adding and removing the difference.
-    ///
-    /// Re-watching an unchanged directory would churn kernel descriptors on every
-    /// folder toggle, so only the delta is applied.
-    fn sync(&mut self, desired: &[String]) {
-        let wanted: HashSet<&str> = desired.iter().map(String::as_str).collect();
-
-        let stale: Vec<String> = self.by_path.keys().filter(|path| !wanted.contains(path.as_str())).cloned().collect();
-        for path in stale {
-            self.remove(&path);
-        }
-
-        for path in desired {
-            if self.by_path.contains_key(path) || self.by_path.len() >= MAX_WATCHES {
-                continue;
-            }
-            match self.fd.get_ref().0.add_watch(path.as_str(), WATCH_FLAGS) {
-                Ok(wd) => {
-                    self.by_path.insert(path.clone(), wd);
-                    self.by_wd.entry(wd).or_default().insert(path.clone());
-                }
-                // A directory can vanish between the UI listing it and this call.
-                Err(e) => tracing::debug!(path = %path, error = %e, "inotify watch failed"),
-            }
-        }
-
-        if desired.len() > MAX_WATCHES {
-            tracing::warn!(
-                requested = desired.len(),
-                cap = MAX_WATCHES,
-                "watch cap reached; deeper directories will not report changes"
-            );
-        }
-    }
-
-    fn remove(&mut self, path: &str) {
-        let Some(wd) = self.by_path.remove(path) else {
-            return;
-        };
-        let remove_watch = match self.by_wd.get_mut(&wd) {
-            Some(paths) => {
-                paths.remove(path);
-                paths.is_empty()
-            }
-            None => true,
-        };
-        if remove_watch {
-            self.by_wd.remove(&wd);
-            let _ = self.fd.get_ref().0.rm_watch(wd);
-        }
-    }
-}
-
-/// Drain every queued event, returning the directories that changed.
-///
-/// Reads until `EAGAIN` before clearing readiness — leaving events queued would
-/// make `AsyncFd` report ready again immediately and spin the task.
-///
-/// Takes the watch set's fields separately rather than `&mut Watches`: the ready
-/// guard already borrows `Watches::fd`, so the descriptor maps must be borrowed
-/// as disjoint fields.
-fn drain_events(
-    inotify: &Inotify,
-    by_wd: &mut HashMap<WatchDescriptor, HashSet<String>>,
-    by_path: &mut HashMap<String, WatchDescriptor>,
-    guard: &mut tokio::io::unix::AsyncFdReadyGuard<'_, WatchFd>,
-) -> HashSet<String> {
-    let mut changed = HashSet::new();
-    loop {
-        match inotify.read_events() {
-            Ok(events) => {
-                for ev in events {
-                    if ev.mask.contains(AddWatchFlags::IN_Q_OVERFLOW) {
-                        tracing::warn!("inotify queue overflowed; refreshing watched directories");
-                        changed.extend(by_path.keys().cloned());
-                        continue;
-                    }
-                    // The kernel dropped this watch; forget it so `sync` can re-add it.
-                    if ev.mask.contains(AddWatchFlags::IN_IGNORED) {
-                        if let Some(paths) = by_wd.remove(&ev.wd) {
-                            for path in paths {
-                                by_path.remove(&path);
-                            }
-                        }
-                        continue;
-                    }
-                    let name_is_noise = ev.name.as_ref().and_then(|n| n.to_str()).is_some_and(is_noise);
-                    if name_is_noise {
-                        continue;
-                    }
-                    if let Some(paths) = by_wd.get(&ev.wd) {
-                        changed.extend(paths.iter().cloned());
-                    }
-                }
-            }
-            Err(Errno::EAGAIN) => {
-                guard.clear_ready();
-                break;
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "inotify read failed");
-                guard.clear_ready();
-                break;
-            }
-        }
-    }
-    changed
-}
-
-/// Owns the inotify instance for one SSE session.
+/// Owns the watcher for one SSE session.
 ///
 /// Exits when `dirs_rx` closes — the session's sender lives in
 /// `AppState::watch_sessions` and is removed by [`WatchStream::drop`], so a
-/// client disconnect tears the watcher down and releases its kernel watches.
+/// client disconnect tears the watcher down and releases its watches.
 async fn run_session(mut watches: Watches, mut dirs_rx: mpsc::Receiver<Vec<String>>, events_tx: mpsc::Sender<Event>) {
     let mut pending: HashSet<String> = HashSet::new();
     let mut deadline: Option<Instant> = None;
@@ -232,18 +86,21 @@ async fn run_session(mut watches: Watches, mut dirs_rx: mpsc::Receiver<Vec<Strin
         tokio::select! {
             desired = dirs_rx.recv() => {
                 match desired {
-                    Some(desired) => watches.sync(&desired),
+                    Some(desired) => {
+        if desired.len() > MAX_WATCHES {
+            tracing::warn!(
+                requested = desired.len(),
+                cap = MAX_WATCHES,
+                "watch cap reached; deeper directories will not report changes"
+            );
+        }
+                        watches.sync(&desired);
+                    }
                     None => break,
                 }
             }
-            ready = watches.fd.readable() => {
-                let Ok(mut guard) = ready else { break };
-                let changed = drain_events(
-                    &watches.fd.get_ref().0,
-                    &mut watches.by_wd,
-                    &mut watches.by_path,
-                    &mut guard,
-                );
+            changed = watches.changed() => {
+                let Some(changed) = changed else { break };
                 if !changed.is_empty() {
                     // Set the deadline once per burst so continuous writes cannot
                     // postpone delivery indefinitely.
@@ -323,7 +180,7 @@ async fn watch_sse_handler(
     let watches = match Watches::new() {
         Ok(watches) => watches,
         Err(e) => {
-            tracing::warn!(error = %e, "inotify unavailable; file watching disabled");
+            tracing::warn!(error = %e, "file watcher unavailable; file watching disabled");
             return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
         }
     };
@@ -378,4 +235,89 @@ async fn watch_dirs_handler(
 
 pub fn routes() -> MethodRouter<Arc<AppState>> {
     get(watch_sse_handler).post(watch_dirs_handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The next changed directories, skipping reports without any.
+    async fn next(watches: &mut Watches) -> HashSet<String> {
+        let changed = async {
+            loop {
+                let changed = watches.changed().await.expect("still watching");
+                if !changed.is_empty() {
+                    return changed;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), changed).await.expect("a change is reported")
+    }
+
+    /// Lets the watch start, and drops what came before: FSEvents may still
+    /// report the directories' own creation.
+    async fn settle(watches: &mut Watches) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while tokio::time::timeout(Duration::from_millis(300), watches.changed()).await.is_ok() {}
+    }
+
+    #[tokio::test]
+    async fn changes_are_reported_for_the_path_that_was_asked_for() {
+        let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (wire_a, wire_b) = (crate::paths::to_wire(&a), crate::paths::to_wire(&b));
+        let mut watches = Watches::new().unwrap();
+        watches.sync(&[wire_a.clone(), wire_b.clone()]);
+        settle(&mut watches).await;
+
+        std::fs::write(a.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wire_a]));
+
+        // Only what is still asked for is reported.
+        watches.sync(std::slice::from_ref(&wire_b));
+        settle(&mut watches).await;
+        std::fs::remove_file(a.join("new.txt")).unwrap();
+        std::fs::write(b.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wire_b]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Windows refuses to rename a folder while anything below it is open.
+    #[tokio::test]
+    async fn watching_nested_folders_reports_each_and_lets_them_be_renamed() {
+        let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
+        let sub = root.join("a").join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let wires: Vec<String> = [&root, &root.join("a"), &sub].map(|dir| crate::paths::to_wire(dir)).into();
+        let mut watches = Watches::new().unwrap();
+        watches.sync(&wires);
+        settle(&mut watches).await;
+
+        std::fs::write(sub.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wires[2].clone()]));
+
+        settle(&mut watches).await;
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        assert!(next(&mut watches).await.contains(&wires[0]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_behind_a_link_are_reported_for_the_link() {
+        let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
+        let (shown, real, link) = (root.join("shown"), root.join("real"), root.join("shown/link"));
+        std::fs::create_dir_all(&shown).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let wires: Vec<String> = [&shown, &link].map(|dir| crate::paths::to_wire(dir)).into();
+        let mut watches = Watches::new().unwrap();
+        watches.sync(&wires);
+        settle(&mut watches).await;
+        std::fs::write(link.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wires[1].clone()]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

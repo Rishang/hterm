@@ -18,7 +18,7 @@
 
 `src/main.rs` is the composition root: it overlays CLI/config values, builds `Arc<AppState>`, mounts routes, embeds assets, and selects serving mode. Keep endpoint groups in responsibility-specific modules with local `router()` functions; mount them in `main.rs`.
 
-Backend responsibilities are explicit: `config` models configuration, `pty` owns Unix PTYs, `ws` owns the terminal transport and `AppState`, `tools` owns reusable tools/authentication, `rest` owns HTTP tool/files routes, `watch` owns inotify-backed filesystem change notification for the explorer, `mcp` owns JSON-RPC-over-SSE, and `lsp` owns language-server pooling/bridge routes. REST and MCP share `tools::call_tool`; REST, MCP, and LSP share `tools::check_auth`. Extend shared behavior centrally instead of duplicating it per transport.
+Backend responsibilities are explicit: `config` models configuration, `pty` owns pseudo-terminals (Unix PTYs, Windows ConPTY), `paths` owns the path form the browser and API use (`/C:/…` on Windows), `ws` owns the terminal transport and `AppState`, `tools` owns reusable tools/authentication, `rest` owns HTTP tool/files routes, `watch` owns filesystem change notification for the explorer, `mcp` owns JSON-RPC-over-SSE, and `lsp` owns language-server pooling/bridge routes. REST and MCP share `tools::call_tool`; REST, MCP, and LSP share `tools::check_auth`. Extend shared behavior centrally instead of duplicating it per transport.
 
 The UI is component-first. `App.svelte` owns tabs, layout, persisted settings, global shortcuts, and file opening. Focused components own their interaction; reusable non-component logic is a named-export JavaScript module. `GlobalSearch.svelte` owns search/replace state and presentation while `globalSearch.js` owns the request, parsing, limits, and text replacement; `/api/files/search` builds the rg/grep arguments. Browser and backend LSP language/server mappings must remain paired (`ui/src/autocomplete/lsp.js`, `src/lsp.rs`).
 
@@ -123,7 +123,7 @@ Use semantic `:root` tokens (`--bg-*`, `--text-*`, `--accent-*`, `--border-*`, `
 
 Use two-space indentation. `openapi.yaml` is OpenAPI 3.0.3: group operations by route, tag by concern, quote numeric response keys, reuse `$ref` components, and put examples near their operations/schemas. Component names are `UpperCamelCase`; wire-property casing follows the existing operation.
 
-`Taskfile.yml` is Task v3: lowercase imperative task names (`ui`, `build`, `dev`, `clean`), concise `desc`, `cmds`, explicit `sources`/`generates`, and `deps` for staged builds. The UI task runs under `ui`; release builds depend on it. Release CI uses a two-target Linux matrix and the shared Task build entry point; retain rationale comments in `Cross.toml`.
+`Taskfile.yml` is Task v3: lowercase imperative task names (`ui`, `build`, `dev`, `clean`), concise `desc`, `cmds`, explicit `sources`/`generates`, and `deps` for staged builds. The UI task runs under `ui`; release builds depend on it. Release CI uses a matrix of Linux (cross containers), macOS and Windows targets and the shared Task build entry point; retain rationale comments in `Cross.toml`.
 
 ## TOML
 

@@ -7,7 +7,7 @@ Read and follow [STYLE.md](STYLE.md) before changing code. It is the single sour
 ## Repository navigation
 
 - `src/` is the Rust/Axum server; start at `src/main.rs` to navigate a backend change.
-- `src/watch.rs` owns filesystem change notification for the file explorer: inotify watches over the SSE routes nested at `/api/files/watch`, so changes made outside the browser (shell commands, builds, VCS operations) are pushed instead of polled. Its browser counterpart is the watch section of `ui/src/FileManager.svelte`; change the two together.
+- `src/watch.rs` owns filesystem change notification for the file explorer: native watches (inotify on Linux, the `notify` crate elsewhere) over the SSE routes nested at `/api/files/watch`, so changes made outside the browser (shell commands, builds, VCS operations) are pushed instead of polled. Its browser counterpart is the watch section of `ui/src/FileManager.svelte`; change the two together.
 - `ui/` is the Svelte 5/Vite frontend; start at `ui/src/App.svelte` for cross-feature UI work.
 - `openapi.yaml` is the checked-in REST/MCP contract.
 - `Taskfile.yml` defines UI, release build, development, and cleanup automation.
