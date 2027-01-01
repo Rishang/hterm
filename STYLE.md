@@ -98,6 +98,8 @@ const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/
 
 Check `response.ok` for user-visible work and store loading/error/save state with the owning component. Protect asynchronous UI work: de-duplicate loads, queue autosaves, use `AbortController` plus staleness checks for LSP, and invalidate terminal-search results when output changes. Use `onMount`/`onDestroy` to clean up third-party instances, timers, animation frames, observers, listeners, and WebSockets. Catch expected best-effort operations locally.
 
+`fileSaver.js` owns saving open files: the autosave timers, one save at a time per tab, line endings, and the check that the file did not change on disk. `App.svelte` owns the file tabs and is the only caller; editor components report edits by path and never write files.
+
 Extend CodeMirror language loading in `CodeEditor.svelte` through shared loader helpers and alias tables; preserve every supported extension when consolidating aliases. Add local completion via predicate/source modules in `autocomplete/`; keep browser LSP adaptation in `autocomplete/lsp.js`. `TermTab.svelte` owns Ghostty Web lifecycle, terminal WebSocket behavior, resize, input handling, terminal search, and cleanup. Terminal search coordinates must be converted from displayed text to buffer-cell columns so wide, combining, and emoji cells select correctly; synthetic selection events must never reach mouse-tracking applications.
 
 ## CSS

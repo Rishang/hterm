@@ -17,7 +17,7 @@ Read and follow [STYLE.md](STYLE.md) before changing code. It is the single sour
 
 Use the narrowest relevant check after a change. Always use the repository `Taskfile.yml` through `task` targets for builds; do not invoke `pnpm build` or `cargo build` directly.
 
-- Frontend: `task ui` (build) and `cd ui && pnpm run lint` (lint).
+- Frontend: `task ui` (build) and `cd ui && pnpm run lint` (lint), and `cd ui && pnpm test` (unit tests, `src/**/*.test.js`).
 - Rust: `cargo test` for the crate’s inline tests; use `cargo fmt --check` when the local toolchain provides it.
 - End-to-end release artifact: `task build` (builds UI, copies OpenAPI into assets, then builds the release binary).
 - Development server: `task dev`.

@@ -789,9 +789,12 @@ fn is_text_content(bytes: &[u8]) -> bool {
         return false;
     }
 
-    // Count printable/whitespace characters
-    let printable_count =
-        bytes[..check_len].iter().filter(|&&b| b.is_ascii_graphic() || b.is_ascii_whitespace()).count();
+    // Count printable/whitespace characters. Bytes from 0x80 up are parts of
+    // non-ASCII letters in UTF-8; callers still reject text that isn't valid UTF-8.
+    let printable_count = bytes[..check_len]
+        .iter()
+        .filter(|&&b| b.is_ascii_graphic() || b.is_ascii_whitespace() || !b.is_ascii())
+        .count();
 
     // If >85% printable, consider it text
     (printable_count as f64 / check_len as f64) > 0.85
@@ -919,6 +922,13 @@ fn take_output_budget(budget: &AtomicUsize, requested: usize) -> usize {
 #[cfg(test)]
 mod archive_tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_text_is_not_binary() {
+        assert!(is_text_content("Привет, мир! こんにちは世界".as_bytes()));
+        assert!(!is_text_content(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+        assert!(!is_text_content(&[1, 2, 3, 4, b'a']));
+    }
 
     #[test]
     fn zip_mtime_matches_known_date() {
