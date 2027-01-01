@@ -627,7 +627,9 @@ async fn send(msg: Message, tx: &mpsc::Sender<Message>, session: &PtySession, in
 /// unchanging cwd never puts a frame on the wire, and an idle terminal (no
 /// output, no flush) does no work at all.
 fn cwd_frame(session: &PtySession, last: &mut String) -> Option<Message> {
-    let cwd = crate::paths::to_wire(&session.cwd()?);
+    let cwd = session.cwd()?;
+    cwd.to_str()?; // the browser couldn't ask for it by its real name
+    let cwd = crate::paths::to_wire(&cwd);
     if cwd == *last {
         return None;
     }

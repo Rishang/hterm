@@ -62,6 +62,15 @@ jobs:
           targets: ${{ matrix.target }}
           components: rustfmt
 
+      # GitHub shares caches from main with every release, but not one release's
+      # cache with the next. So a release only reads, and running this workflow
+      # by hand on main fills it.
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.event_name != 'release' }}
+
       - name: Install cross
         if: matrix.cross
         uses: taiki-e/install-action@cross

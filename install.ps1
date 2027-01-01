@@ -1,7 +1,7 @@
 # Installs or updates hterm from its GitHub releases, in PowerShell:
 #   irm https://raw.githubusercontent.com/Rishang/hterm/main/install.ps1 | iex
 #
-# $env:HTERM_VERSION      release tag to install, such as 4.4 (default: the latest)
+# $env:HTERM_VERSION      release tag to install, such as 4.5 (default: the latest)
 # $env:HTERM_INSTALL_DIR  where to put it (default: %LOCALAPPDATA%\Programs\hterm)
 
 # A function, so that nothing leaks into the session that runs it. It throws
@@ -59,7 +59,7 @@ function Install-Hterm {
             $key.SetValue('Path', (@($userPath.TrimEnd(';'), $dir) -ne '' -join ';'), 'ExpandString')
             # Changing any variable this way tells running programs to reload them all.
             [Environment]::SetEnvironmentVariable('HTERM_PATH_CHANGED', '1', 'User')
-            [Environment]::SetEnvironmentVariable('HTERM_PATH_CHANGED', $null, 'User')
+            [Environment]::SetEnvironmentVariable('HTERM_PATH_CHANGED', [NullString]::Value, 'User')
             Write-Host "Added $dir to your PATH. Terminals that are already open need a restart."
         }
     }

@@ -53,14 +53,29 @@ pub(crate) fn to_wire(path: &Path) -> String {
 }
 
 /// `canonicalize`, without the `\\?\` prefix Windows adds, which many programs
-/// (language servers among them) don't understand.
+/// (language servers among them) don't understand. A path on a mapped network
+/// drive stays as it is: its real path is a network path, which hterm refuses.
 pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
-    let path = std::fs::canonicalize(path)?;
+    let real = std::fs::canonicalize(path)?;
     #[cfg(windows)]
-    if let Some(plain) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| has_drive(p)) {
-        return Ok(PathBuf::from(plain));
+    let real = match real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| has_drive(p)) {
+        Some(plain) => PathBuf::from(plain),
+        None => path.to_path_buf(),
+    };
+    Ok(real)
+}
+
+/// Percent-encodes every byte outside the RFC 3986 unreserved set and `keep`.
+pub(crate) fn percent_encode(bytes: &[u8], keep: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || keep.contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
-    Ok(path)
+    out
 }
 
 /// `file://` URI with every byte outside RFC 3986 unreserved characters (and `/`) percent-encoded.
@@ -71,7 +86,36 @@ pub(crate) fn file_uri(path: &Path) -> String {
     let wire = to_wire(path);
     #[cfg(windows)]
     let bytes = wire.as_bytes();
-    format!("file://{}", crate::tools::percent_encode(bytes, b"/"))
+    format!("file://{}", percent_encode(bytes, b"/"))
+}
+
+/// The folder to search, as an argument whose results only need [`wire_lines`]:
+/// the browser's path, without the `/` in front of a Windows drive.
+pub(crate) fn search_root(root: &Path) -> String {
+    let wire = to_wire(root);
+    match wire.strip_prefix('/') {
+        Some(drive) if cfg!(windows) => format!("{drive}/"),
+        _ => wire,
+    }
+}
+
+/// Turns the paths that start each line of search output into the browser's.
+pub(crate) fn wire_lines(out: String) -> String {
+    if cfg!(windows) {
+        out.lines().map(|line| format!("/{line}\n")).collect()
+    } else {
+        out
+    }
+}
+
+/// The folders in `PATH`.
+pub(crate) fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default()
+}
+
+/// The first file with one of `names` in `dirs`, in that order of folders.
+pub(crate) fn find_program(names: &[String], dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().find_map(|dir| names.iter().map(|name| dir.join(name)).find(|file| file.is_file()))
 }
 
 /// The drives that exist, as `/C:`.
@@ -151,6 +195,15 @@ mod tests {
         ] {
             assert_eq!(parse_windows(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn search_results_take_the_wire_form() {
+        let (root, found) = if cfg!(windows) { (r"C:\a", "C:/a/") } else { ("/a", "/a/") };
+        let root = search_root(Path::new(root));
+        assert_eq!(format!("{}/", root.trim_end_matches('/')), found);
+        let line = if cfg!(windows) { "/C:/a/x:1:text\n" } else { "/a/x:1:text\n" };
+        assert_eq!(wire_lines(format!("{found}x:1:text\n")), line);
     }
 
     #[cfg(unix)]

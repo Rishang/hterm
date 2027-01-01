@@ -96,7 +96,7 @@ irm https://raw.githubusercontent.com/Rishang/hterm/main/install.ps1 | iex
 
 Installs the latest release to `~/.local/bin` (`/usr/local/bin` as root), or to
 `%LOCALAPPDATA%\Programs\hterm` on Windows. Run it again to update.
-Set the environment variable `HTERM_VERSION` (such as `4.3`) for a specific release,
+Set the environment variable `HTERM_VERSION` (such as `4.5`) for a specific release,
 or `HTERM_INSTALL_DIR` for another folder.
 
 On Windows 10 1809 or later, some things work differently:

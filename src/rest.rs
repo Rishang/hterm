@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
-use crate::paths::{safe_path, to_wire};
+use crate::paths::{percent_encode, safe_path, search_root, to_wire, wire_lines};
 use crate::tools;
 use crate::ws::AppState;
 
@@ -200,6 +200,28 @@ pub async fn create_file_handler(
     }
 }
 
+/// Whether renaming `src` to `dst` only changes the case of a name, on a file
+/// system that ignores case: `a` then already "exists" as `A`. Links are not
+/// followed, so a link named like its target still counts as another file.
+async fn only_changes_case(src: &Path, dst: &Path) -> bool {
+    if src.to_string_lossy().to_lowercase() != dst.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    let (src, dst) = (src.to_path_buf(), dst.to_path_buf());
+    let same_entry = move || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |p: &Path| std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino(), m.nlink()));
+            // Two hard links share all of these. Where case counts, they are two files.
+            matches!((id(&src), id(&dst)), (Ok(a), Ok(b)) if a == b && (a.2 == 1 || src.is_dir()))
+        }
+        #[cfg(not(unix))]
+        same_file(&src, &dst)
+    };
+    tokio::task::spawn_blocking(same_entry).await.unwrap_or(false)
+}
+
 pub async fn rename_file_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -224,10 +246,10 @@ pub async fn rename_file_handler(
         return StatusCode::OK.into_response();
     }
     // rename(2) silently replaces an existing file, so refuse unless asked.
-    // Where case is ignored, `a` already "exists" when it is renamed to `A`.
-    let changes_case = src_path.to_string_lossy().to_lowercase() == dst_path.to_string_lossy().to_lowercase()
-        && same_file(&src_path, &dst_path);
-    if !req.overwrite && !changes_case && tokio::fs::symlink_metadata(&dst_path).await.is_ok() {
+    if !req.overwrite
+        && !only_changes_case(&src_path, &dst_path).await
+        && tokio::fs::symlink_metadata(&dst_path).await.is_ok()
+    {
         return exists();
     }
     if let Some(parent) = dst_path.parent() {
@@ -341,13 +363,20 @@ pub async fn copy_file_handler(
         Ok(meta) => meta,
         Err(e) => return bad(e),
     };
-    // By file, not by name: macOS and Windows ignore case, so `Dir` is also `dir`.
-    if src_meta.is_dir() && (dst.starts_with(&src) || dst.ancestors().any(|dir| same_file(&src, dir))) {
+    let (from, to, is_dir) = (src.clone(), dst.clone(), src_meta.is_dir());
+    let compared = tokio::task::spawn_blocking(move || {
+        // By file, not by name: macOS and Windows ignore case, so `Dir` is also `dir`.
+        (same_file(&from, &to), is_dir && to.ancestors().any(|dir| same_file(&from, dir)))
+    });
+    let Ok((same, into_itself)) = compared.await else {
+        return bad("could not compare source and destination");
+    };
+    if into_itself {
         return bad("cannot copy a directory into itself");
     }
     if tokio::fs::symlink_metadata(&dst).await.is_ok() {
         // Copying a file onto itself would truncate it to zero bytes.
-        if same_file(&src, &dst) {
+        if same {
             return bad("source and destination are the same file");
         }
         if !req.overwrite {
@@ -507,7 +536,7 @@ pub async fn download_file_handler(
 fn content_disposition(name: &str) -> String {
     let fallback: String =
         name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
-    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", tools::percent_encode(name.as_bytes(), b""))
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", percent_encode(name.as_bytes(), b""))
 }
 
 // ── Upload ────────────────────────────────────────────────────────────────────
@@ -605,25 +634,6 @@ const SEARCH_TIMEOUT_SECS: u64 = 60;
 
 /// Makes rg and fd print `/` between names, as the browser expects.
 const SEPARATOR: &str = "--path-separator=/";
-
-/// The folder to search, as an argument whose results only need [`wire_lines`]:
-/// the browser's path, without the `/` in front of a Windows drive.
-fn search_root(root: &Path) -> String {
-    let wire = to_wire(root);
-    match wire.strip_prefix('/') {
-        Some(drive) if cfg!(windows) => format!("{drive}/"),
-        _ => wire,
-    }
-}
-
-/// Turns the paths that start each line of search output into the browser's.
-fn wire_lines(out: String) -> String {
-    if cfg!(windows) {
-        out.lines().map(|line| format!("/{line}\n")).collect()
-    } else {
-        out
-    }
-}
 
 /// Run the first of `candidates` that is installed and return its index, up to
 /// `max_lines` of stdout, and its exit code when it finished on its own (a
@@ -814,6 +824,27 @@ mod download_tests {
         std::fs::hard_link(src.join("a.txt"), dst.join("a.txt")).unwrap();
         copy_recursive(&src, &dst).unwrap();
         assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "keep");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Only a name that differs in case, and is the same entry, may skip the overwrite check.
+    #[tokio::test]
+    async fn a_file_named_like_another_is_not_a_case_change() {
+        let root = std::env::temp_dir().join(format!("hterm-case-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (lower, upper) = (root.join("a.txt"), root.join("A.txt"));
+        std::fs::write(&lower, "keep").unwrap();
+        let ignores_case = upper.exists();
+        assert_eq!(only_changes_case(&lower, &upper).await, ignores_case);
+        assert!(!only_changes_case(&lower, &root.join("b.txt")).await);
+        #[cfg(unix)]
+        if !ignores_case {
+            std::os::unix::fs::symlink(&lower, &upper).unwrap();
+            assert!(!only_changes_case(&upper, &lower).await, "a link to the file");
+            std::fs::remove_file(&upper).unwrap();
+            std::fs::hard_link(&lower, &upper).unwrap();
+            assert!(!only_changes_case(&upper, &lower).await, "a hard link to the file");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

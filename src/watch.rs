@@ -8,7 +8,7 @@
 //! ever asking "did anything change?".
 //!
 //! Watches are **non-recursive and demand-driven**: only the expanded
-//! directories are watched. A recursive watch on a project root would cost
+//! directories are reported. A recursive watch on a project root would cost
 //! thousands of kernel watch descriptors for `node_modules`/`target` and report
 //! churn nobody is looking at. `MAX_WATCHES` bounds the set regardless.
 //!
@@ -86,7 +86,16 @@ async fn run_session(mut watches: Watches, mut dirs_rx: mpsc::Receiver<Vec<Strin
         tokio::select! {
             desired = dirs_rx.recv() => {
                 match desired {
-                    Some(desired) => watches.sync(&desired),
+                    Some(desired) => {
+        if desired.len() > MAX_WATCHES {
+            tracing::warn!(
+                requested = desired.len(),
+                cap = MAX_WATCHES,
+                "watch cap reached; deeper directories will not report changes"
+            );
+        }
+                        watches.sync(&desired);
+                    }
                     None => break,
                 }
             }
@@ -245,6 +254,13 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), changed).await.expect("a change is reported")
     }
 
+    /// Lets the watch start, and drops what came before: FSEvents may still
+    /// report the directories' own creation.
+    async fn settle(watches: &mut Watches) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while tokio::time::timeout(Duration::from_millis(300), watches.changed()).await.is_ok() {}
+    }
+
     #[tokio::test]
     async fn changes_are_reported_for_the_path_that_was_asked_for() {
         let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
@@ -254,20 +270,54 @@ mod tests {
         let (wire_a, wire_b) = (crate::paths::to_wire(&a), crate::paths::to_wire(&b));
         let mut watches = Watches::new().unwrap();
         watches.sync(&[wire_a.clone(), wire_b.clone()]);
-        // FSEvents may still report the directories' own creation.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        while tokio::time::timeout(Duration::from_millis(300), watches.changed()).await.is_ok() {}
+        settle(&mut watches).await;
 
         std::fs::write(a.join("new.txt"), "x").unwrap();
         assert_eq!(next(&mut watches).await, HashSet::from([wire_a]));
 
         // Only what is still asked for is reported.
         watches.sync(std::slice::from_ref(&wire_b));
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        while tokio::time::timeout(Duration::from_millis(300), watches.changed()).await.is_ok() {}
+        settle(&mut watches).await;
         std::fs::remove_file(a.join("new.txt")).unwrap();
         std::fs::write(b.join("new.txt"), "x").unwrap();
         assert_eq!(next(&mut watches).await, HashSet::from([wire_b]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Windows refuses to rename a folder while anything below it is open.
+    #[tokio::test]
+    async fn watching_nested_folders_reports_each_and_lets_them_be_renamed() {
+        let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
+        let sub = root.join("a").join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let wires: Vec<String> = [&root, &root.join("a"), &sub].map(|dir| crate::paths::to_wire(dir)).into();
+        let mut watches = Watches::new().unwrap();
+        watches.sync(&wires);
+        settle(&mut watches).await;
+
+        std::fs::write(sub.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wires[2].clone()]));
+
+        settle(&mut watches).await;
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        assert!(next(&mut watches).await.contains(&wires[0]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_behind_a_link_are_reported_for_the_link() {
+        let root = std::env::temp_dir().join(format!("hterm-watch-{}", Uuid::new_v4()));
+        let (shown, real, link) = (root.join("shown"), root.join("real"), root.join("shown/link"));
+        std::fs::create_dir_all(&shown).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let wires: Vec<String> = [&shown, &link].map(|dir| crate::paths::to_wire(dir)).into();
+        let mut watches = Watches::new().unwrap();
+        watches.sync(&wires);
+        settle(&mut watches).await;
+        std::fs::write(link.join("new.txt"), "x").unwrap();
+        assert_eq!(next(&mut watches).await, HashSet::from([wires[1].clone()]));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

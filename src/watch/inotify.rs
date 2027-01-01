@@ -76,14 +76,6 @@ impl Watches {
                 Err(e) => tracing::debug!(path = %path, error = %e, "inotify watch failed"),
             }
         }
-
-        if desired.len() > MAX_WATCHES {
-            tracing::warn!(
-                requested = desired.len(),
-                cap = MAX_WATCHES,
-                "watch cap reached; deeper directories will not report changes"
-            );
-        }
     }
 
     /// Waits for changes and returns the directories they are in (none if only

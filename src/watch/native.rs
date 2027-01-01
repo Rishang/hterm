@@ -1,115 +1,132 @@
 //! macOS and Windows: the `notify` crate, which calls back on its own thread.
+//!
+//! Only the topmost folders are watched, with everything below them, and events
+//! for folders nobody asked about are dropped in the callback. A watch per
+//! folder would stop Windows from renaming the folders above it, and would
+//! restart the event stream on macOS each time one is added.
 
 use notify::{event::ModifyKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tokio::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::Notify;
 
 use super::{is_noise, MAX_WATCHES};
 use crate::paths;
 
-/// Events waiting for the session. Past this, the session lists every watched
-/// directory again instead of remembering each change.
-const QUEUE: usize = 1024;
-
-struct Watched {
-    /// What the watcher was given.
-    dir: PathBuf,
-    /// What events name: FSEvents reports `/private/var` for `/var`.
-    canonical: PathBuf,
-}
-
-/// The watch set for one session, keyed by the path the UI asked about.
+/// The watch set for one session.
 pub(super) struct Watches {
     watcher: RecommendedWatcher,
-    by_path: HashMap<String, Watched>,
-    events: mpsc::Receiver<Vec<PathBuf>>,
-    /// Events were lost, so any directory may have changed.
-    missed: std::sync::Arc<tokio::sync::Notify>,
+    /// The folders given to the watcher: those with no other asked folder above them.
+    tops: HashSet<PathBuf>,
+    shared: Arc<Shared>,
+}
+
+/// What the watcher's thread and the session both use.
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    wake: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    /// Real folder → the paths the UI asked for it by; links give it several.
+    asked: HashMap<PathBuf, Vec<String>>,
+    changed: HashSet<String>,
+    /// Asked folders that were deleted, which ends a watch on them.
+    removed: HashSet<PathBuf>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn on_event(&self, event: notify::Result<notify::Event>) {
+        let mut state = self.lock();
+        let State { asked, changed, removed } = &mut *state;
+        match event {
+            Ok(event) if !event.need_rescan() => {
+                if !renders(&event.kind) {
+                    return;
+                }
+                for path in &event.paths {
+                    if matches!(event.kind, EventKind::Remove(_)) && asked.contains_key(path) {
+                        removed.insert(path.clone());
+                    }
+                    if path.file_name().and_then(|name| name.to_str()).is_some_and(is_noise) {
+                        continue;
+                    }
+                    // A change shows in the folder it is in, and in the path itself when that was deleted or moved.
+                    let folders = [Some(path.as_path()), path.parent()].into_iter().flatten();
+                    changed.extend(folders.filter_map(|folder| asked.get(folder)).flatten().cloned());
+                }
+            }
+            // Events were lost, so any folder may have changed.
+            _ => changed.extend(asked.values().flatten().cloned()),
+        }
+        if !changed.is_empty() {
+            self.wake.notify_one();
+        }
+    }
 }
 
 impl Watches {
     pub(super) fn new() -> notify::Result<Self> {
-        let (tx, events) = mpsc::channel(QUEUE);
-        let missed = std::sync::Arc::new(tokio::sync::Notify::new());
-        let on_miss = missed.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-            Ok(event) if !event.need_rescan() => {
-                if renders(&event.kind) && tx.try_send(event.paths).is_err() {
-                    on_miss.notify_one();
-                }
-            }
-            _ => on_miss.notify_one(),
-        })?;
-        Ok(Self { watcher, by_path: HashMap::new(), events, missed })
+        let shared = Arc::new(Shared::default());
+        let events = shared.clone();
+        let watcher = notify::recommended_watcher(move |event| events.on_event(event))?;
+        Ok(Self { watcher, tops: HashSet::new(), shared })
     }
 
     /// Make the watch set exactly `desired`, adding and removing the difference.
     pub(super) fn sync(&mut self, desired: &[String]) {
-        let wanted: HashSet<&str> = desired.iter().map(String::as_str).collect();
-        // A directory that was deleted and made again needs a new watch.
-        let stale: Vec<String> = self
-            .by_path
-            .iter()
-            .filter(|(path, watched)| !wanted.contains(path.as_str()) || !watched.dir.is_dir())
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in stale {
-            if let Some(watched) = self.by_path.remove(&path) {
-                let _ = self.watcher.unwatch(&watched.dir);
+        let mut asked: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        for path in desired.iter().take(MAX_WATCHES) {
+            // A directory can vanish between the UI listing it and this call.
+            let real = paths::safe_path(path).and_then(|dir| paths::canonicalize(&dir).ok());
+            if let Some(real) = real.filter(|dir| dir.is_dir()) {
+                asked.entry(real).or_default().push(path.clone());
             }
         }
+        let tops: HashSet<PathBuf> = asked.keys().filter(|dir| !has_ancestor_in(dir, &asked)).cloned().collect();
 
-        for path in desired {
-            if self.by_path.contains_key(path) || self.by_path.len() >= MAX_WATCHES {
+        let removed = {
+            let mut state = self.shared.lock();
+            state.asked = asked;
+            std::mem::take(&mut state.removed)
+        };
+        // A folder that was deleted and made again needs a new watch.
+        let stale: Vec<PathBuf> =
+            self.tops.iter().filter(|dir| !tops.contains(*dir) || removed.contains(*dir)).cloned().collect();
+        for dir in stale {
+            let _ = self.watcher.unwatch(&dir);
+            self.tops.remove(&dir);
+        }
+        for dir in tops {
+            if self.tops.contains(&dir) {
                 continue;
             }
-            let Some(dir) = paths::safe_path(path).filter(|dir| dir.is_dir()) else { continue };
-            match self.watcher.watch(&dir, RecursiveMode::NonRecursive) {
+            match self.watcher.watch(&dir, RecursiveMode::Recursive) {
                 Ok(()) => {
-                    let canonical = paths::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                    self.by_path.insert(path.clone(), Watched { dir, canonical });
+                    self.tops.insert(dir);
                 }
-                // A directory can vanish between the UI listing it and this call.
-                Err(e) => tracing::debug!(path = %path, error = %e, "watch failed"),
+                Err(e) => tracing::warn!(path = %dir.display(), error = %e, "watch failed"),
             }
-        }
-
-        if desired.len() > MAX_WATCHES {
-            tracing::warn!(
-                requested = desired.len(),
-                cap = MAX_WATCHES,
-                "watch cap reached; deeper directories will not report changes"
-            );
         }
     }
 
-    /// Waits for changes and returns the directories they are in (none if only
-    /// noise changed), or `None` once watching has failed. Cancel safe.
+    /// Waits for changes and returns the directories they are in, possibly
+    /// none. Cancel safe. Never `None`: losing events is reported as a change.
     pub(super) async fn changed(&mut self) -> Option<HashSet<String>> {
-        tokio::select! {
-            () = self.missed.notified() => Some(self.by_path.keys().cloned().collect()),
-            changed = self.events.recv() => {
-                let changed = changed?;
-                Some(changed.iter().flat_map(|path| self.directories_of(path)).cloned().collect())
-            }
-        }
+        self.shared.wake.notified().await;
+        Some(std::mem::take(&mut self.shared.lock().changed))
     }
+}
 
-    /// The watched directories a change to `path` shows up in: the one it is
-    /// in, and `path` itself when that was deleted or moved.
-    fn directories_of<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a String> {
-        let noise = path.file_name().and_then(|name| name.to_str()).is_some_and(is_noise);
-        self.by_path
-            .iter()
-            .filter(move |(_, watched)| {
-                [&watched.dir, &watched.canonical]
-                    .into_iter()
-                    .any(|dir| path == dir || path.parent() == Some(dir.as_path()))
-            })
-            .filter(move |_| !noise)
-            .map(|(path, _)| path)
-    }
+fn has_ancestor_in(dir: &Path, asked: &HashMap<PathBuf, Vec<String>>) -> bool {
+    dir.ancestors().skip(1).any(|above| asked.contains_key(above))
 }
 
 /// Changes the explorer tree shows: names and types, but not writes or attributes.

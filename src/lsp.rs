@@ -24,7 +24,7 @@ use tokio::{
 
 use crate::{
     config::AppConfig,
-    paths::{canonicalize, file_uri, safe_path},
+    paths::{canonicalize, file_uri, find_program, path_dirs, safe_path},
     tools,
     ws::AppState,
 };
@@ -61,7 +61,7 @@ import json
 import sys
 import jedi
 
-request = json.load(sys.stdin)
+request = json.load(sys.stdin.buffer)
 script = jedi.Script(code=request["content"], path=request["path"])
 print(json.dumps([
     {"label": item.name, "kind": 7, "detail": item.type}
@@ -572,8 +572,9 @@ async fn python_import_completions(
         .await
         .map_err(|_| "Python completion queue timed out".to_string())?
         .map_err(|error| error.to_string())?;
+    let path = safe_path(&request.path).ok_or("invalid path")?;
     let input = PythonCompletionInput {
-        path: &request.path,
+        path: &path.to_string_lossy(),
         content: &request.content,
         line: request.position.line,
         character: request.position.character,
@@ -953,25 +954,11 @@ fn python_venv(path: &Path) -> Option<PathBuf> {
 }
 
 fn environment_bin(root: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        root.join("Scripts")
-    }
-    #[cfg(not(windows))]
-    {
-        root.join("bin")
-    }
+    root.join(if cfg!(windows) { "Scripts" } else { "bin" })
 }
 
 fn python_command_path(root: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        environment_bin(root).join("python.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        environment_bin(root).join("python")
-    }
+    environment_bin(root).join(if cfg!(windows) { "python.exe" } else { "python" })
 }
 
 fn python_command(environment: &LspEnvironment) -> PathBuf {
@@ -984,17 +971,14 @@ fn python_command(environment: &LspEnvironment) -> PathBuf {
 
 fn environment_program(program: &str, environment: &LspEnvironment) -> PathBuf {
     let venv = environment.root().map(environment_bin);
-    #[cfg(windows)]
-    {
+    let found = if cfg!(windows) {
         // npm installs servers as `name.cmd`, which starting `name` doesn't find.
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let found = venv.into_iter().chain(std::env::split_paths(&path)).find_map(|dir| {
-            ["exe", "cmd"].map(|ext| dir.join(format!("{program}.{ext}"))).into_iter().find(|file| file.is_file())
-        });
-        found.unwrap_or_else(|| PathBuf::from(program))
-    }
-    #[cfg(not(windows))]
-    venv.map(|bin| bin.join(program)).filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(program))
+        let names = ["exe", "cmd"].map(|ext| format!("{program}.{ext}"));
+        find_program(&names, venv.into_iter().chain(path_dirs()))
+    } else {
+        find_program(&[program.to_string()], venv)
+    };
+    found.unwrap_or_else(|| PathBuf::from(program))
 }
 
 fn apply_environment(command: &mut Command, environment: &LspEnvironment) -> Result<(), String> {

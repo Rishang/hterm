@@ -3,6 +3,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import { fileIcon } from "./fileIcon.js";
   import { placeContextMenu } from "./contextMenu.js";
+  import { explorerPath } from "./paths.js";
 
   /** @type {{ activeTab: string, openFileByPath: Function, onpathmoved?: (from: string, to: string) => void, visible?: boolean, autoCd?: boolean, terminalCwd?: string, root?: string }} */
   let { activeTab, openFileByPath, onpathmoved = () => {}, visible = true, autoCd = true, terminalCwd = "", root = $bindable("/") } = $props();
@@ -188,6 +189,8 @@
   // screen, pushed by the server only when that shell's directory changes.
   // Switching terminal tabs therefore re-points the tree at that shell.
   let autoCdApplied = false;
+  // Each directory is applied once, so a path typed in the header stays until the shell moves.
+  let appliedCwd = "";
   let previousAutoCd = $state();
 
   $effect(() => {
@@ -201,15 +204,21 @@
         loadRoot();
       }
     }
-    if (!autoCd || !terminalCwd || terminalCwd === root) return;
+    if (!autoCd) {
+      appliedCwd = "";
+      return;
+    }
+    if (!terminalCwd || terminalCwd === appliedCwd) return;
+    appliedCwd = terminalCwd;
     autoCdApplied = true;
+    if (terminalCwd === root) return;
     root = terminalCwd;
     loadRoot();
   });
 
   function commitPath() {
     committing = true;
-    root = pathInput.trim() || "/";
+    root = explorerPath(pathInput);
     saveRootPath(root);
     editingPath = false;
     loadRoot();

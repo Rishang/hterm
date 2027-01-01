@@ -222,6 +222,13 @@ async fn main() {
         tracing::error!("Working directory not valid: {}", cfg.cwd);
         std::process::exit(1);
     }
+    if !cfg.cwd.is_empty() {
+        // The file API only takes absolute paths.
+        if let Some(path) = std::path::absolute(&cfg.cwd).ok().and_then(|path| path.into_os_string().into_string().ok())
+        {
+            cfg.cwd = path;
+        }
+    }
 
     if cfg.ssl && (cfg.ssl_cert.is_empty() || cfg.ssl_key.is_empty()) {
         tracing::error!("--ssl requires both --ssl-cert and --ssl-key");
@@ -367,8 +374,6 @@ async fn main() {
     serve_tcp(app, &cfg, shutdown_rx).await;
 }
 
-// ── Unix domain socket server ─────────────────────────────────────────────────
-
 /// Overlays explicitly passed CLI flags onto the loaded JSON config.
 #[rustfmt::skip] // aligned table: one flag per row
 fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
@@ -399,6 +404,8 @@ fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
     if let Some(c) = cli.ssl_cert      { cfg.ssl_cert      = c; }
     if let Some(k) = cli.ssl_key       { cfg.ssl_key       = k; }
 }
+
+// ── Unix domain socket server ─────────────────────────────────────────────────
 
 #[cfg(unix)]
 async fn serve_unix(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
@@ -659,6 +666,34 @@ struct ExecResponse {
     status: Option<i32>,
 }
 
+/// `shell` running one command.
+#[cfg(not(windows))]
+fn shell_command(shell: &str, cmd: &str) -> Command {
+    let mut command = Command::new(shell);
+    command.arg("-c").arg(cmd);
+    command
+}
+
+/// `shell` running one command, with UTF-8 output: PowerShell and cmd write to
+/// pipes in the console's code page otherwise. It gets a console of its own, so
+/// that this doesn't change the one hterm runs in.
+#[cfg(windows)]
+fn shell_command(shell: &str, cmd: &str) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let name = Path::new(shell).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut command = Command::new(shell);
+    command.creation_flags(CREATE_NO_WINDOW);
+    match name.as_str() {
+        // cmd has no -c, and takes the rest of the line as it is.
+        "cmd" => command.raw_arg(format!("/d /s /c \"chcp 65001 >nul & {cmd}\"")),
+        "powershell" | "pwsh" => {
+            command.arg("-c").arg(format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {cmd}"))
+        }
+        _ => command.arg("-c").arg(cmd),
+    };
+    command
+}
+
 async fn serve_exec(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     headers: HeaderMap,
@@ -675,17 +710,7 @@ async fn serve_exec(
             .into_response();
     }
 
-    let mut command = Command::new(&cfg.shell);
-    #[cfg(windows)]
-    if Path::new(&cfg.shell).file_stem().is_some_and(|name| name.eq_ignore_ascii_case("cmd")) {
-        // cmd has no -c, and takes the rest of the line as it is.
-        command.raw_arg(format!("/d /s /c \"{}\"", payload.cmd));
-    } else {
-        command.arg("-c").arg(&payload.cmd);
-    }
-    #[cfg(not(windows))]
-    command.arg("-c").arg(&payload.cmd);
-
+    let mut command = shell_command(&cfg.shell, &payload.cmd);
     tools::run_as_configured_user(&mut command, cfg);
 
     // Set cwd

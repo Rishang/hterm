@@ -338,6 +338,22 @@ async fn run_command(cmd: tokio::process::Command, cmd_name: &str, timeout_secs:
     Ok(if ok { tool_success(text) } else { tool_error(text) })
 }
 
+/// The `bash` in `PATH`. Windows looks in its system folder first, where `bash`
+/// starts a Linux virtual machine (WSL) instead.
+fn bash_program() -> std::path::PathBuf {
+    let is_wsl = |dir: &std::path::PathBuf| {
+        let dir = dir.to_string_lossy().trim_end_matches('\\').to_lowercase();
+        dir.ends_with(r"\system32") || dir.ends_with(r"\microsoft\windowsapps")
+    };
+    let found = if cfg!(windows) {
+        let dirs = crate::paths::path_dirs().into_iter().filter(|dir| !is_wsl(dir));
+        crate::paths::find_program(&["bash.exe".to_string()], dirs)
+    } else {
+        None
+    };
+    found.unwrap_or_else(|| "bash".into())
+}
+
 /// Execute bash commands with verbose mode (set -x) enabled.
 async fn bash_tool(args: &Value, cfg: &AppConfig) -> Result<Value, String> {
     if !cfg.writable {
@@ -349,7 +365,7 @@ async fn bash_tool(args: &Value, cfg: &AppConfig) -> Result<Value, String> {
 
     let timeout_secs: u64 = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 3600);
 
-    let mut cmd = tokio::process::Command::new("bash");
+    let mut cmd = tokio::process::Command::new(bash_program());
     let mut verbose_command = String::with_capacity(7 + command.len());
     verbose_command.push_str("set -x\n");
     verbose_command.push_str(&command);
@@ -582,19 +598,6 @@ where
         let _ = tokio::fs::remove_file(&tmp).await;
     }
     result
-}
-
-/// Percent-encodes every byte outside the RFC 3986 unreserved set and `keep`.
-pub(crate) fn percent_encode(bytes: &[u8], keep: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || keep.contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// In-memory `Write` sink that fails once `cap` bytes would be exceeded, so an

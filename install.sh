@@ -2,7 +2,7 @@
 # Installs or updates hterm from its GitHub releases:
 #   curl -fsSL https://raw.githubusercontent.com/Rishang/hterm/main/install.sh | sh
 #
-# HTERM_VERSION      release tag to install, such as 4.3 (default: the latest)
+# HTERM_VERSION      release tag to install, such as 4.5 (default: the latest)
 # HTERM_INSTALL_DIR  where to put it (default: ~/.local/bin, or /usr/local/bin as root)
 set -eu
 
