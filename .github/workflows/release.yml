@@ -3,8 +3,7 @@ name: Release
 on:
   release:
     types: [published]
-  # Builds and tests every platform, and uploads nothing.
-  pull_request:
+  # By hand: builds and tests every platform, and uploads nothing.
   workflow_dispatch:
 
 permissions:
