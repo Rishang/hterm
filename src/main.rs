@@ -124,7 +124,7 @@ struct Cli {
     #[arg(short = 'I', long = "index")]
     index: Option<String>,
 
-    /// WebSocket ping interval in seconds
+    /// WebSocket ping interval in seconds (0 = no pings)
     #[arg(short = 'P', long = "ping-interval")]
     ping_interval: Option<u64>,
 
@@ -155,9 +155,9 @@ struct Cli {
     #[arg(short = 'd', long)]
     debug: bool,
 
-    /// Path to config.json
-    #[arg(long, default_value = "config.json")]
-    config: String,
+    /// Config file (default: config.json, if it exists)
+    #[arg(long)]
+    config: Option<String>,
 
     /// Optional command to run instead of the configured shell (positional)
     #[arg(trailing_var_arg = true)]
@@ -192,7 +192,13 @@ async fn main() {
     // Let tokio handle it - no manual signal setup needed.
 
     // ── Config: JSON file first, then CLI overrides ───────────────────────────
-    let mut cfg = AppConfig::load(&cli.config);
+    let mut cfg = match AppConfig::load(cli.config.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::error!("{}", e);
+            std::process::exit(1);
+        }
+    };
     apply_cli_overrides(&mut cfg, cli);
 
     // ── Validation ────────────────────────────────────────────────────────────

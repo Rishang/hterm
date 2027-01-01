@@ -467,7 +467,7 @@
           {/each}
         {/each}
         {#if truncated}
-          <div class="gs-truncated">Showing at most {MAX_RESULT_LINES} matching lines or {MAX_SEARCH_HITS} occurrences — narrow the query or add an include filter.</div>
+          <div class="gs-truncated">Showing at most {MAX_RESULT_LINES} matching lines, {MAX_SEARCH_HITS} occurrences or 10 MB of text — narrow the query or add an include filter.</div>
         {/if}
       </div>
     {:else if searching}

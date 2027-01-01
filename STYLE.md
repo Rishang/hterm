@@ -77,7 +77,7 @@ tracing::warn!(origin, host, "WebSocket upgrade rejected: origin mismatch");
 
 ### Configuration and dependencies
 
-`AppConfig` is the complete serde model. Load JSON first, overlay explicit CLI flags, and fall back to defaults with warnings for missing/invalid/partial config. Return a separate `ConfigResponse` to the browser. `Cargo.toml` groups dependencies by role, includes explicit features, and comments only non-obvious choices. The release profile prioritizes binary size; `Cross.toml` has one documented table per Linux target.
+`AppConfig` is the complete serde model. Load JSON first, overlay explicit CLI flags, and use defaults for missing fields or a missing default `config.json`. An unreadable or invalid file, or a missing `--config` file, stops startup: defaults have no credential. Return a separate `ConfigResponse` to the browser. `Cargo.toml` groups dependencies by role, includes explicit features, and comments only non-obvious choices. The release profile prioritizes binary size; `Cross.toml` has one documented table per Linux target.
 
 ## Svelte 5 and JavaScript (Vite, CodeMirror, Ghostty Web)
 

@@ -134,7 +134,10 @@ export async function runSearch(basePath, query, root, opts = {}) {
   const res = await fetch(`${basePath}/api/files/search?${params}`);
   const text = await res.text();
   if (!res.ok) throw new Error(text || `Search failed: ${res.status}`);
-  return parseSearchOutput(text, query, opts);
+  const result = parseSearchOutput(text, query, opts);
+  // The server also stops at a size limit, which the line count can't show.
+  if (res.headers.get("x-hterm-truncated") === "true") result.truncated = true;
+  return result;
 }
 
 /**

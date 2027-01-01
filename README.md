@@ -477,7 +477,7 @@ OPTIONS:
     # Routing
     -b, --base-path <PATH>         URL prefix for reverse proxy
     -I, --index <PATH>             Custom index.html
-    -P, --ping-interval <SECS>     WebSocket ping interval [default: 5]
+    -P, --ping-interval <SECS>     WebSocket ping interval, 0 = none [default: 5]
 
     # Privilege Drop
     -u, --uid <UID>                Drop to user ID in child processes
@@ -492,13 +492,13 @@ OPTIONS:
     -d, --debug                    Debug logging
 
     # Configuration
-    --config <PATH>                Config file [default: config.json]
+    --config <PATH>                Config file [default: config.json, if it exists]
 ```
 </details>
 
 ### 📄 **Configuration File**
 
-Create `config.json` for persistent settings:
+Create `config.json` for persistent settings. hterm refuses to start if the file has a mistake, or if a `--config` file is missing, because the login it sets would otherwise be skipped:
 
 ```json
 {
