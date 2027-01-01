@@ -1,0 +1,52 @@
+diff --git a/lib/selection-manager.ts b/lib/selection-manager.ts
+index 7028a1f..367bcb8 100644
+--- a/lib/selection-manager.ts
++++ b/lib/selection-manager.ts
+@@ -58,6 +58,7 @@ export class SelectionManager {
+ 
+   // Store bound event handlers for cleanup
+   private boundMouseUpHandler: ((e: MouseEvent) => void) | null = null;
++  private boundDocumentMouseDownHandler: ((e: MouseEvent) => void) | null = null;
+   private boundContextMenuHandler: ((e: MouseEvent) => void) | null = null;
+   private boundClickHandler: ((e: MouseEvent) => void) | null = null;
+   private boundDocumentMouseMoveHandler: ((e: MouseEvent) => void) | null = null;
+@@ -407,6 +408,12 @@ export class SelectionManager {
+       this.boundMouseUpHandler = null;
+     }
+ 
++    // hterm: left behind, it kept every closed terminal in memory.
++    if (this.boundDocumentMouseDownHandler) {
++      document.removeEventListener('mousedown', this.boundDocumentMouseDownHandler);
++      this.boundDocumentMouseDownHandler = null;
++    }
++
+     // Clean up document mousemove listener
+     if (this.boundDocumentMouseMoveHandler) {
+       document.removeEventListener('mousemove', this.boundDocumentMouseMoveHandler);
+@@ -574,9 +581,10 @@ export class SelectionManager {
+     document.addEventListener('mousemove', this.boundDocumentMouseMoveHandler);
+ 
+     // Track mousedown on document to know if a click started inside the canvas
+-    document.addEventListener('mousedown', (e: MouseEvent) => {
++    this.boundDocumentMouseDownHandler = (e: MouseEvent) => {
+       this.mouseDownTarget = e.target;
+-    });
++    };
++    document.addEventListener('mousedown', this.boundDocumentMouseDownHandler);
+ 
+     // CRITICAL FIX: Listen for mouseup on DOCUMENT, not just canvas
+     // This catches mouseup events that happen outside the canvas (common during drag)
+diff --git a/lib/terminal.ts b/lib/terminal.ts
+index 2055ef2..e2431d5 100644
+--- a/lib/terminal.ts
++++ b/lib/terminal.ts
+@@ -1141,7 +1141,8 @@ export class Terminal extends TerminalCore {
+       this.element.removeAttribute('aria-multiline');
+     }
+ 
+-    if (this.isOpen && typeof document !== 'undefined') {
++    // hterm: dispose() has cleared isOpen by now.
++    if (typeof document !== 'undefined') {
+       document.removeEventListener('mouseup', this.handleMouseUp);
+     }
+ 

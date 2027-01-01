@@ -1,0 +1,37 @@
+diff --git a/lib/terminal.ts b/lib/terminal.ts
+index 77a24f2..2055ef2 100644
+--- a/lib/terminal.ts
++++ b/lib/terminal.ts
+@@ -637,7 +637,15 @@ export class Terminal extends TerminalCore {
+       this.writeParsedEmitter.fire();
+     }
+ 
+-    if (this.awaitingEcho && this.renderer && this.wasmTerm) {
++    // hterm: not in the middle of a synchronized repaint, or a half-drawn
++    // frame shows when the rest arrives later.
++    if (
++      this.awaitingEcho &&
++      !this.hidden &&
++      this.renderer &&
++      this.wasmTerm &&
++      !this.wasmTerm.getMode(2026, false)
++    ) {
+       this.awaitingEcho = false;
+       this.renderer.render(this.wasmTerm, false, this.viewportY, this, this.scrollbarOpacity);
+     }
+@@ -1004,6 +1012,15 @@ export class Terminal extends TerminalCore {
+     this.animationFrameId = requestAnimationFrame(this.renderTick);
+   }
+ 
++  /**
++   * hterm: render what was written now. For callers already in an animation
++   * frame, where a requested render would only run in the next one.
++   */
++  renderNow(): void {
++    this.cancelRenderLoop();
++    this.renderTick();
++  }
++
+   private renderTick = (): void => {
+     this.animationFrameId = undefined;
+     if (this.isDisposed || !this.isOpen || this.hidden) return;

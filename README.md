@@ -297,13 +297,8 @@ docker run -p 8080:8080 \
 |--------|----------|-------------|
 | `GET` | `/ws` | WebSocket upgrade for terminal I/O |
 
-WebSocket binary frames begin with a type byte: `0x00` input (client → server),
-`0x01` PTY output (server → client), `0x02` resize (client → server; big-endian
-u16 columns and rows), `0x04` shell working directory (server → client;
-UTF-8 absolute path), and `0x05` echo acknowledgement (server → client;
-big-endian u32 count of input frames the shell has had 50 ms to answer, then
-one byte, `1` while the program reading the terminal hides input). Treat `0x04`
-and `0x05` as control frames, not terminal output.
+Frames are binary and begin with a type byte; [openapi.yaml](openapi.yaml) lists them under `/ws`. Only `0x01`
+is terminal output. A client that never sends `0x0a` (output acknowledgement) gets unlimited output.
 
 #### **MCP Protocol** (`/mcp/*`)
 | Method | Endpoint | Description |

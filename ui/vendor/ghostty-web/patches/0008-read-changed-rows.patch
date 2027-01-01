@@ -1,0 +1,102 @@
+diff --git a/lib/ghostty.ts b/lib/ghostty.ts
+index 6744217..2e55629 100644
+--- a/lib/ghostty.ts
++++ b/lib/ghostty.ts
+@@ -295,6 +295,9 @@ export class GhosttyTerminal {
+   // row and used to rebuild the whole viewport each time (O(rows x cells) WASM
+   // reads per frame); now only write/resize/config changes force a rebuild.
+   private viewportFresh = false;
++  // hterm: every row of cellPool was right at the last getViewport(), so the
++  // next one only has to read the rows that changed since.
++  private poolValid = false;
+ 
+   /**
+    * Cell pixel dimensions last pushed to the WASM terminal via
+@@ -498,6 +501,7 @@ export class GhosttyTerminal {
+    */
+   private applyConfig(config: GhosttyTerminalConfig): void {
+     this.viewportFresh = false;
++    this.poolValid = false;
+     if (config.fgColor) this.setColorOption(TerminalOption.COLOR_FOREGROUND, config.fgColor);
+     if (config.bgColor) this.setColorOption(TerminalOption.COLOR_BACKGROUND, config.bgColor);
+     if (config.cursorColor) {
+@@ -664,6 +668,7 @@ export class GhosttyTerminal {
+   resize(cols: number, rows: number): void {
+     if (cols === this._cols && rows === this._rows) return;
+     this.viewportFresh = false;
++    this.poolValid = false;
+     this._cols = cols;
+     this._rows = rows;
+     this.exports.ghostty_terminal_resize(
+@@ -910,6 +915,7 @@ export class GhosttyTerminal {
+     this.cellWidthPx = w;
+     this.cellHeightPx = h;
+     this.viewportFresh = false;
++    this.poolValid = false;
+     this.exports.ghostty_terminal_resize(this.handle, this._cols, this._rows, w, h);
+   }
+ 
+@@ -1127,6 +1133,8 @@ export class GhosttyTerminal {
+ 
+     // Caches captured the now-stale "dirty" state.
+     this.rowDirtyCache = null;
++    // hterm: changes nobody read yet can no longer be told from unchanged rows.
++    if (!this.viewportFresh) this.poolValid = false;
+   }
+ 
+   /**
+@@ -1161,9 +1169,14 @@ export class GhosttyTerminal {
+     this.update();
+     if (this.viewportFresh) return this.cellPool;
+ 
++    // hterm: a typed character changes one row; reading the whole screen back
++    // for it took several ms. Dirty flags last until markClean(), which covers
++    // every change since the pool was last filled.
++    const readAll =
++      !this.poolValid || this.rsGetU32(RenderStateData.DIRTY) === (DirtyState.FULL as number);
+     // Pre-zero the pool so cells we don't visit (iterator ends early, or
+     // we exceed the configured cols/rows) read as empty.
+-    this.zeroCellPool();
++    if (readAll) this.zeroCells(0, this.cellPool.length);
+ 
+     // Populate the row iterator from the render state.
+     // _get(state, ROW_ITERATOR, &iter) reads `*ptr` to get our pre-allocated
+@@ -1220,6 +1233,14 @@ export class GhosttyTerminal {
+         this.exports.ghostty_row_get(rowU64, RowData.WRAP_CONTINUATION, wrapPtr);
+         wrapCache[row] = new DataView(this.memory.buffer).getUint8(wrapPtr) !== 0;
+ 
++        if (!readAll) {
++          if (!dirtyCache[row]) {
++            row++;
++            continue;
++          }
++          this.zeroCells(row * this._cols, (row + 1) * this._cols);
++        }
++
+         // Bind rowCells to this row.
+         this.populateHandle(
+           (out) =>
+@@ -1382,6 +1403,7 @@ export class GhosttyTerminal {
+     this.rowDirtyCache = dirtyCache;
+     this.rowWrapCache = wrapCache;
+     this.viewportFresh = true;
++    this.poolValid = true;
+     return this.cellPool;
+   }
+ 
+@@ -1399,12 +1421,12 @@ export class GhosttyTerminal {
+   }
+ 
+   /**
+-   * Reset every cell in the pool to "empty" so cells we don't visit during
++   * Reset the cells [from, to) of the pool to "empty" so cells we don't visit during
+    * iteration (e.g. iterator stopped early, or grid resized down) don't
+    * carry stale values from a previous frame.
+    */
+-  private zeroCellPool(): void {
+-    for (let i = 0; i < this.cellPool.length; i++) {
++  private zeroCells(from: number, to: number): void {
++    for (let i = from; i < to; i++) {
+       const cell = this.cellPool[i]!;
+       cell.codepoint = 0;
+       cell.fg_r = cell.fg_g = cell.fg_b = 0;

@@ -1,0 +1,52 @@
+diff --git a/lib/renderer.ts b/lib/renderer.ts
+index 1210f8a..5ca951c 100644
+--- a/lib/renderer.ts
++++ b/lib/renderer.ts
+@@ -144,6 +144,8 @@ export class CanvasRenderer {
+   private metrics: FontMetrics;
+   private palette: string[];
+ 
++  private fontStrings = new Map<string, string>();
++
+   // Cursor blinking state
+   private cursorVisible: boolean = true;
+   private cursorBlinkInterval?: number;
+@@ -320,6 +322,10 @@ export class CanvasRenderer {
+    * Example: "Fira Code, monospace" -> '"Fira Code", monospace'
+    */
+   private buildFontString(style: string = ''): string {
++    // hterm: called for every cell drawn.
++    const key = `${style}${this.fontSize}|${this.fontFamily}`;
++    const cached = this.fontStrings.get(key);
++    if (cached) return cached;
+     // Quote font family names that contain spaces but aren't already quoted
+     const quotedFamily = this.fontFamily
+       .split(',')
+@@ -334,7 +340,9 @@ export class CanvasRenderer {
+       })
+       .join(', ');
+ 
+-    return `${style}${this.fontSize}px ${quotedFamily}`;
++    const font = `${style}${this.fontSize}px ${quotedFamily}`;
++    this.fontStrings.set(key, font);
++    return font;
+   }
+ 
+   private measureFont(): FontMetrics {
+@@ -820,6 +828,16 @@ export class CanvasRenderer {
+       return;
+     }
+ 
++    // hterm: nothing to draw in a blank cell; most of a screen is blank.
++    if (
++      (cell.codepoint === 0 || cell.codepoint === 32) &&
++      cell.grapheme_len === 0 &&
++      !(cell.flags & (CellFlags.UNDERLINE | CellFlags.STRIKETHROUGH)) &&
++      !cell.hyperlink_id
++    ) {
++      return;
++    }
++
+     // Check if this cell is selected
+     const isSelected = this.isInSelection(x, y);
+ 

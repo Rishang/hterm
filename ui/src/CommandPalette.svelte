@@ -9,7 +9,7 @@
   let { open = $bindable(false), openFileByPath } = $props();
 
   /** Session cache of file paths (persists across opens). */
-  let allFiles = $state([]);
+  let allFiles = $state.raw([]);
   let loading = $state(false);
   let loadError = $state("");
   let query = $state("");
@@ -21,16 +21,17 @@
 
   const results = $derived(fuzzyFilter(allFiles, query.trim(), 50));
 
-  async function refresh() {
+  /** @param {AbortSignal} signal */
+  async function refresh(signal) {
     // Only block the UI with "Indexing…" on the very first load; otherwise refresh silently.
     loading = allFiles.length === 0;
     loadError = "";
     try {
-      allFiles = await fetchFileList(basePath);
+      allFiles = await fetchFileList(basePath, signal);
     } catch (e) {
-      loadError = String(e instanceof Error ? e.message : e);
+      if (!signal.aborted) loadError = String(e instanceof Error ? e.message : e);
     } finally {
-      loading = false;
+      if (!signal.aborted) loading = false;
     }
   }
 
@@ -42,13 +43,16 @@
   // write to `allFiles` cannot retrigger this effect (which would loop fetches forever).
   $effect(() => {
     if (!open) return;
+    const request = new AbortController();
     untrack(() => {
       prevFocused = document.activeElement;
       query = "";
       selected = 0;
       queueMicrotask(() => { inputEl?.focus(); inputEl?.select(); });
-      refresh();
+      refresh(request.signal);
     });
+    // A big project's list shouldn't keep sharing the link with the terminal.
+    return () => request.abort();
   });
 
   // Keep the selection in range as results change (guarded so it never writes an equal value).

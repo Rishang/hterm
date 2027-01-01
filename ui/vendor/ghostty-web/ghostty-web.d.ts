@@ -9,6 +9,7 @@ export declare class CanvasRenderer {
     private devicePixelRatio;
     private metrics;
     private palette;
+    private fontStrings;
     private cursorVisible;
     private cursorBlinkInterval?;
     private lastCursorPosition;
@@ -421,6 +422,7 @@ export declare class GhosttyTerminal {
     /** Cell pool for zero-allocation rendering */
     private cellPool;
     private viewportFresh;
+    private poolValid;
     /**
      * Cell pixel dimensions last pushed to the WASM terminal via
      * ghostty_terminal_resize. Zero means "unknown / disabled" — kitty
@@ -673,11 +675,11 @@ export declare class GhosttyTerminal {
      */
     private populateHandle;
     /**
-     * Reset every cell in the pool to "empty" so cells we don't visit during
+     * Reset the cells [from, to) of the pool to "empty" so cells we don't visit during
      * iteration (e.g. iterator stopped early, or grid resized down) don't
      * carry stale values from a previous frame.
      */
-    private zeroCellPool;
+    private zeroCells;
     /**
      * Get line - for compatibility, extracts from viewport.
      * Ensures render state is fresh by calling update().
@@ -2015,6 +2017,7 @@ export declare class SelectionManager {
     private dirtySelectionRows;
     private selectionChangedEmitter;
     private boundMouseUpHandler;
+    private boundDocumentMouseDownHandler;
     private boundContextMenuHandler;
     private boundClickHandler;
     private boundDocumentMouseMoveHandler;
@@ -2271,6 +2274,11 @@ export declare class Terminal extends TerminalCore {
     private cancelRenderLoop;
     private flushWriteQueue;
     private requestRender;
+    /**
+     * hterm: render what was written now. For callers already in an animation
+     * frame, where a requested render would only run in the next one.
+     */
+    renderNow(): void;
     private renderTick;
     private syncTextareaToCursor;
     private lastOsc22Cursor;

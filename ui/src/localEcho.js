@@ -6,6 +6,10 @@
 
 /** `auto` shows predictions only when the measured echo time is at least this. */
 const LOCAL_ECHO_AUTO_MS = 30;
+/** A usually fast link is slow right now when a key has waited this long:
+ * `auto` then shows guesses for a while, too. */
+const SPIKE_MS = 60;
+const SPIKE_SHOW_MS = 10_000;
 
 /** @typedef {'off'|'auto'|'on'} LocalEchoMode */
 
@@ -50,6 +54,12 @@ const LINE_EDIT_KEYS = new Set([
   "\x7f", "\x08", "\x1b[3~", "\x1b\x7f", "\x17", "\x15", "\x0b", "\x19", "\x0c",
 ]);
 
+/** On a program's own screen only prompts that end like a shell's are
+ * remembered: a line number in vim isn't a prompt. */
+const SHELL_PROMPT = /[$%#>\u276f\u279c\u03bb\u203a\u00bb]\s*$/;
+/** Box drawing and block characters: the edge of a pane or an input box. */
+const BORDER = /[\u2500-\u259f|]/;
+
 /** Shared by every terminal on the page, so a new tab starts warm: the text
  * left of the cursor on rows where typing was echoed (the prompt, and the
  * columns it takes), newest first, and the measured echo times.
@@ -75,8 +85,9 @@ function charCells(ch) {
 /**
  * A typed character expected at (row, col), or with `erase` a Backspace
  * expected to blank that cell and move the cursor onto it.
- * @typedef {{ ch: string, width: number, row: number, col: number, wrapped: boolean, erase: boolean, epoch: number, seq: number, blind: boolean, sentAt: number }} Prediction
- * @typedef {{ ch: string, row: number, col: number, width: number, fg: string|null, bold: boolean, guess: boolean }} OverlayCell
+ * @typedef {{ ch: string, width: number, row: number, col: number, wrapped: boolean, erase: boolean, epoch: number, seq: number, blind: boolean, sentAt: number, was: string }} Prediction
+ * @typedef {{ row: number, col: number, drawn: boolean }} Cursor `drawn`: the program hides the terminal's cursor and draws its own
+ * @typedef {{ ch: string, row: number, col: number, width: number, fg: string|null, bold: boolean, bg: string|null, guess: boolean }} OverlayCell
  */
 
 class LocalEcho {
@@ -118,6 +129,13 @@ class LocalEcho {
     /** Where typed input starts on the cursor row (just after the prompt):
      * Backspace is guessed only down to here. @type {{ row: number, col: number }|null} */
     this.input = null;
+    /** The pending guesses are on a program's own screen (see `onScreen`). */
+    this.screen = false;
+    /** There, the text left of the first pending guess: the program may move
+     * the line while it repaints, and this finds it again. */
+    this.prefix = "";
+    /** Where the cursor is, until the next output. @type {Cursor|null|undefined} */
+    this.cursorCache = undefined;
     /** Cursor when last checked: plain echo only ever moves it forward. */
     this.lastX = 0;
     this.lastY = 0;
@@ -125,6 +143,8 @@ class LocalEcho {
     this.midLine = false;
     /** Smoothed keystroke-to-echo time in ms, or 0 before the first sample. */
     this.rtt = shared.rtt;
+    /** Until when guesses are shown because of a latency spike. */
+    this.spikeUntil = 0;
   }
 
   /** How long the oldest guess may wait for its echo before it counts as wrong. */
@@ -132,26 +152,31 @@ class LocalEcho {
     return Math.max(1000, 3 * this.rtt);
   }
 
-  /** When the oldest pending guess expires (a `performance.now()` time), or
-   * null with nothing pending. `validate()` at that time drops it. */
-  nextExpiry() {
+  /** When to `validate` and draw again (a `performance.now()` time), or null for not
+   * before the next output or key. */
+  nextCheck(now = performance.now()) {
     const oldest = this.predictions[0];
-    return oldest ? oldest.sentAt + this.timeoutMs : null;
+    if (!oldest) return null;
+    return [oldest.sentAt + SPIKE_MS, oldest.sentAt + this.timeoutMs].find((at) => at > now) ?? null;
   }
 
-  /** Whether guesses are drawn at all (they are always tracked, to measure RTT). */
-  get showing() {
-    return this.mode === "on" || (this.mode === "auto" && this.rtt >= LOCAL_ECHO_AUTO_MS);
+  /** Whether guesses are drawn at all (they are always tracked, to measure RTT).
+   * A guess that has waited long is a latency spike: show guesses for a while. */
+  isShowing() {
+    const now = performance.now(), oldest = this.predictions[0];
+    if (oldest && now - oldest.sentAt >= SPIKE_MS) this.spikeUntil = now + SPIKE_SHOW_MS;
+    return this.mode === "on" || (this.mode === "auto" && (this.rtt >= LOCAL_ECHO_AUTO_MS || now < this.spikeUntil));
   }
 
   /** Predictions to draw now: always a prefix, since older epochs come first. */
   visible() {
-    if (!this.showing || this.hidden) return [];
+    if (!this.isShowing() || this.hidden) return [];
     return this.predictions.filter((p) => p.epoch <= this.confirmedEpoch);
   }
 
   reset() {
     this.predictions = [];
+    this.cursorCache = undefined;
     this.midLine = false;
     this.input = null;
     this.epoch++;
@@ -166,11 +191,8 @@ class LocalEcho {
       this.unguessed();
       return;
     }
-    if (data === "\x7f") {
-      const last = this.predictions.at(-1);
-      if (last?.epoch === this.epoch && !last.erase) { this.predictions.pop(); return; }
-      if (this.erase(now)) return;
-    }
+    // Also over a guess still pending: both keys were sent, so both are echoed.
+    if (data === "\x7f" && this.erase(now)) return;
     const chars = [...data];
     const typing = chars.length <= MAX_INPUT_CHARS && chars.every(charCells);
     if (!typing || !this.canPredict()) {
@@ -205,10 +227,17 @@ class LocalEcho {
   /** The server's echo acknowledgement: input frames up to `seq` were answered,
    * and whether input is now hidden. Returns whether the predictions changed. */
   onAck(seq, hidden) {
+    const wasSettled = this.settled();
     this.acked = seq;
-    if (hidden === this.hidden) return false;
+    let judged = false;
+    // The screen caught up with the last key whose effect isn't guessed:
+    // what was typed since goes where the cursor is now.
+    if (!wasSettled && this.settled() && this.predictions[0]?.blind) judged = this.replace();
+    // A guess is only given up on once its key was answered.
+    if (this.validate()) judged = true;
+    if (hidden === this.hidden) return judged;
     this.hidden = hidden;
-    if (!hidden) return false;
+    if (!hidden) return judged;
     // A password prompt: whatever was guessed won't echo.
     this.promptTrust = false;
     this.reset();
@@ -218,7 +247,9 @@ class LocalEcho {
   /** Enter or Ctrl-C: a new prompt follows. */
   newLine() {
     const buf = this.term.buffer.active;
-    this.entered = { row: buf.cursorY, text: this.rowText(buf.cursorY, buf.cursorX) };
+    // Typed so fast that the line isn't echoed yet.
+    const unseen = this.predictions.filter((p) => !p.erase && p.row === buf.cursorY).map((p) => p.ch).join("");
+    this.entered = { row: buf.cursorY, text: this.rowText(buf.cursorY, buf.cursorX) + unseen };
     this.midLine = false;
     this.lineFresh = true;
     this.promptTrust = true;
@@ -238,27 +269,34 @@ class LocalEcho {
   }
 
   /** The first guess with nothing pending: show this epoch at once when the
-   * screen is up to date and the cursor is after a prompt that echoed before. */
-  begin() {
-    const buf = this.term.buffer.active;
-    this.lastX = buf.cursorX;
-    this.lastY = buf.cursorY;
-    if (this.confirmedEpoch >= this.epoch || !this.settled()) return;
-    const row = buf.cursorY, col = buf.cursorX;
+   * screen is up to date and the cursor is after a prompt that echoed before.
+   * `echoed` is typed text already on the screen, left of the cursor. */
+  begin(echoed = "") {
+    const { row, col } = this.cursor();
+    this.lastX = col;
+    this.lastY = row;
+    this.screen = this.onScreen();
     const text = this.rowText(row, col);
+    if (this.screen) {
+      this.prefix = text;
+      // Backspace is guessed only over what was typed from here on.
+      if (this.input?.row !== row || col < this.input.col) this.input = { row, col: col - cells(echoed) };
+    }
+    if (this.confirmedEpoch >= this.epoch || !this.settled()) return;
     // The ack says the shell had time to read Enter, not that it did (a slow
     // completion still running): until the screen shows the line was taken,
     // typing here may be for the next program (a password).
     if (this.lineFresh && this.entered?.row === row && text.startsWith(this.entered.text)) return;
-    const known = this.promptTrust ? trustedPrompts.findIndex((p) => text.startsWith(p.text)) : -1;
+    const known = this.promptTrust ? trustedPrompts.findIndex((p) => promptKey(text).startsWith(p.text)) : -1;
     if (known >= 0) {
       const [prompt] = trustedPrompts.splice(known, 1);
       trustedPrompts.unshift(prompt);
       this.confirmedEpoch = this.epoch;
       this.input = { row, col: prompt.cols };
-    } else if (this.lineFresh && text.trim()) {
-      this.candidate = { text, cols: col, epoch: this.epoch };
-      this.input = { row, col };
+    } else if (this.lineFresh && text.trim() && (!this.screen || SHELL_PROMPT.test(text))) {
+      const cols = col - cells(echoed);
+      this.candidate = { text: text.slice(0, text.length - echoed.length), cols, epoch: this.epoch };
+      this.input = { row, col: cols };
     }
   }
 
@@ -273,26 +311,32 @@ class LocalEcho {
     return text;
   }
 
-  predict(ch, now) {
+  /** Typing at (the last guess or) the cursor. `seq` and `echoed` are for keys sent earlier, see `replace`. */
+  predict(ch, now, seq = this.sent, echoed = "") {
     if (this.predictions.length >= MAX_PREDICTIONS) return false;
     const width = charCells(ch);
     const last = this.predictions.at(-1);
-    if (!last) this.begin();
-    const buf = this.term.buffer.active;
-    let row = last ? last.row : buf.cursorY;
-    let col = last ? end(last) : buf.cursorX;
+    if (!last) this.begin(echoed);
+    const cursor = this.cursor();
+    let row = last ? last.row : cursor.row;
+    let col = last ? end(last) : cursor.col;
     let wrapped = false;
-    if (col + width > this.term.cols) {
-      // Wrapping on the bottom row scrolls the screen, and an insert would
-      // push the tail across rows: don't guess either.
-      if (this.midLine || row >= this.term.rows - 1) return false;
-      row++;
-      col = 0;
-      wrapped = true;
+    if (this.screen) {
+      // How a program wraps at the edge of its pane isn't known: don't guess.
+      if (col + width >= this.edge(row, col)) return false;
+    } else {
+      if (col + width > this.term.cols) {
+        // Wrapping on the bottom row scrolls the screen, and an insert would
+        // push the tail across rows: don't guess either.
+        if (this.midLine || row >= this.term.rows - 1) return false;
+        row++;
+        col = 0;
+        wrapped = true;
+      }
+      // Inserting shifts the tail right; a full row would wrap it.
+      if (this.midLine && this.cellAt(row, this.term.cols - 1)?.getChars()) return false;
     }
-    // Inserting shifts the tail right; a full row would wrap it.
-    if (this.midLine && this.cellAt(row, this.term.cols - 1)?.getChars()) return false;
-    this.predictions.push({ ch, width, row, col, wrapped, erase: false, ...this.stamp(now) });
+    this.predictions.push({ ch, width, row, col, wrapped, erase: false, was: this.charAt(row, col), ...this.stamp(now, seq) });
     return true;
   }
 
@@ -304,24 +348,101 @@ class LocalEcho {
     const last = this.predictions.at(-1);
     if (!last) this.begin();
     if (this.confirmedEpoch < this.epoch || !this.input) return false;
-    const buf = this.term.buffer.active;
-    const row = last ? last.row : buf.cursorY;
-    const col = (last ? end(last) : buf.cursorX) - 1;
+    const cursor = this.cursor();
+    const row = last ? last.row : cursor.row;
+    const col = (last ? end(last) : cursor.col) - 1;
+    // A pending guess has no cell on the screen yet.
+    if (last && !last.erase && last.width !== 1) return false;
     if (row !== this.input.row || col < this.input.col || this.cellAt(row, col)?.getWidth() !== 1) return false;
-    this.predictions.push({ ch: " ", width: 1, row, col, wrapped: false, erase: true, ...this.stamp(now) });
+    if (this.screen && this.tail(row, last ? end(last) : cursor.col).length) return false;
+    this.predictions.push({ ch: " ", width: 1, row, col, wrapped: false, erase: true, was: this.charAt(row, col), ...this.stamp(now) });
     return true;
   }
 
   /** What every guess records about the key it was made for. A blind guess
    * was placed before the screen showed the effect of earlier keys. */
-  stamp(now) {
-    return { epoch: this.epoch, seq: this.sent, blind: !this.settled(), sentAt: now };
+  stamp(now, seq = this.sent) {
+    return { epoch: this.epoch, seq, blind: !this.settled(), sentAt: now };
   }
 
-  /** Only the normal screen, scrolled to the bottom: full-screen programs
-   * (vim, less, htop) draw input themselves. */
+  /** Guess again, from where the cursor is now, for the keys the server
+   * hasn't answered: under steady typing the cursor is always a round trip
+   * behind, so guesses placed after a wrong one would all be wrong too.
+   * Returns true: the predictions changed. */
+  replace() {
+    const waiting = this.predictions.filter((p) => p.seq > this.acked);
+    this.predictions = [];
+    this.epoch++;
+    const cursor = this.cursor();
+    if (!waiting.length || !cursor || this.term.viewportY) return true;
+    if (waiting.some((p) => p.erase)) { this.unguessedSeq = this.sent; return true; }
+    // Echoes arrive before their acknowledgement: skip those already shown.
+    const typed = waiting.map((p) => p.ch), text = this.rowText(cursor.row, cursor.col);
+    let shown = typed.length;
+    while (shown && !text.endsWith(typed.slice(0, shown).join(""))) shown--;
+    const echoed = typed.slice(0, shown).join("");
+    for (const p of waiting.slice(shown)) {
+      if (!this.predict(p.ch, p.sentAt, p.seq, echoed)) { this.unguessed(); break; }
+    }
+    return true;
+  }
+
+  /** Scrolled to the bottom, with a cursor to type at. While guesses are
+   * pending the next one goes after them, even in the middle of a repaint. */
   canPredict() {
-    return this.term.buffer.active.type === "normal" && !this.term.viewportY;
+    return !this.term.viewportY && (this.predictions.length > 0 || this.cursor() !== null);
+  }
+
+  /** A full-screen program (vim, tmux, nano), or one that draws its own
+   * cursor (AI assistants' input boxes). These repaint in any order, so a
+   * guess is judged only once the server says the program had its chance. */
+  onScreen() {
+    return this.term.buffer.active.type !== "normal" || !!this.cursor()?.drawn;
+  }
+
+  /** Where typing goes: the terminal's cursor or, while a program hides that,
+   * the one reversed cell it draws instead. Null when there is no such cell,
+   * or several, as in the middle of a repaint. @returns {Cursor|null} */
+  cursor() {
+    if (this.cursorCache !== undefined) return this.cursorCache;
+    const buf = this.term.buffer.active;
+    /** @type {Cursor|null} */
+    let found = null;
+    if (this.term.getMode(25)) found = { row: buf.cursorY, col: buf.cursorX, drawn: false };
+    else {
+      scan: for (let row = 0; row < this.term.rows; row++) {
+        const line = this.lineAt(row);
+        for (let col = 0; col < this.term.cols; col++) {
+          if (!line?.getCell(col)?.isInverse()) continue;
+          const start = col;
+          while (col + 1 < this.term.cols && line.getCell(col + 1)?.isInverse()) col++;
+          if (col > start) continue; // a selection or a status bar
+          if (found) { found = null; break scan; }
+          found = { row, col, drawn: true };
+        }
+      }
+    }
+    this.cursorCache = found;
+    return found;
+  }
+
+  /** The first column right of `col` that typing can't reach: a pane or box border, or the screen's edge. */
+  edge(row, col) {
+    const line = this.lineAt(row);
+    while (col < this.term.cols && !BORDER.test(line?.getCell(col)?.getChars() ?? "")) col++;
+    return col;
+  }
+
+  /** Cells from `col` to the last text before the edge: what typing here pushes right. */
+  tail(row, col) {
+    const line = this.lineAt(row), cells = [];
+    for (let c = col, edge = this.edge(row, col); c < edge; c++) cells.push(line?.getCell(c));
+    while (cells.length && !cells.at(-1)?.getChars().trim()) cells.pop();
+    return cells;
+  }
+
+  charAt(row, col) {
+    return this.cellAt(row, col)?.getChars() || " ";
   }
 
   lineAt(row) {
@@ -333,11 +454,20 @@ class LocalEcho {
     return this.lineAt(row)?.getCell(col);
   }
 
+  /** Whether a guess's echo isn't coming. Not while the server hasn't
+   * answered the key: on a stalled link, typed text must not disappear. */
+  expired(p, now) {
+    return now - p.sentAt > this.timeoutMs && this.acked >= p.seq;
+  }
+
   /** Check guesses against the terminal, and expire ones whose echo never
    * came. Returns whether anything changed. */
   validate(now = performance.now()) {
+    this.cursorCache = undefined;
     if (!this.predictions.length) return false;
-    if (!this.canPredict()) { this.reset(); return true; }
+    if (this.term.viewportY) { this.reset(); return true; }
+    if (this.screen) return this.validateScreen(now);
+    if (this.onScreen()) { this.reset(); return true; }
     const buf = this.term.buffer.active;
     const x = buf.cursorX, y = buf.cursorY;
     const before = this.predictions.length;
@@ -368,7 +498,7 @@ class LocalEcho {
         if (above || (passed && !echoed)) { this.fail(); break; }
       }
       if (!passed) {
-        if (now - p.sentAt > this.timeoutMs) this.fail();
+        if (this.expired(p, now)) this.fail(true);
         break;
       }
       this.predictions.shift();
@@ -377,13 +507,57 @@ class LocalEcho {
     return this.predictions.length !== before;
   }
 
+  /** `validate` on a program's own screen. It repaints in pieces and in any
+   * order, so a mismatch means nothing until the server says the program had
+   * time to answer that key. */
+  validateScreen(now) {
+    const before = this.predictions[0];
+    while (this.predictions.length) {
+      const [p, next] = this.predictions;
+      const cursor = this.cursor();
+      const late = this.expired(p, now);
+      if (!cursor) { if (late) this.fail(true); break; }
+      if (cursor.row !== p.row && !this.follow(cursor)) {
+        if (this.acked >= p.seq) this.fail(late);
+        break;
+      }
+      const ch = this.charAt(p.row, p.col), { col } = cursor;
+      const passed = p.erase
+        ? col === p.col || (next && !next.erase && col > p.col && ch === next.ch)
+        : ch === p.ch && col >= p.col + p.width;
+      if (passed) {
+        this.predictions.shift();
+        this.prefix = p.erase ? this.prefix.slice(0, -1) : this.prefix + p.ch;
+        this.confirm(p, now);
+        continue;
+      }
+      // Nothing happened yet: a slow program may still answer.
+      const untouched = ch === p.was && col === (p.erase ? p.col + 1 : p.col);
+      if (late || (this.acked >= p.seq && !untouched)) this.fail(late);
+      break;
+    }
+    return this.predictions[0] !== before;
+  }
+
+  /** The program moved the line being typed on (output above an input box):
+   * move the guesses with it. Returns whether it is the same line. */
+  follow(cursor) {
+    const [first] = this.predictions;
+    if (!this.prefix.trim() || this.rowText(cursor.row, first.col) !== this.prefix) return false;
+    const by = cursor.row - first.row;
+    for (const p of this.predictions) p.row += by;
+    if (this.input) this.input.row += by;
+    return true;
+  }
+
   /** The server echoed a guess: its epoch is shown from now on, a new prompt is
    * remembered, and the echo time is a sample of the round trip. */
   confirm(p, now) {
     this.confirmedEpoch = Math.max(this.confirmedEpoch, p.epoch);
-    this.lineFresh = false;
+    // Not by the last echoes of the line before: a new prompt is next.
+    if (p.epoch === this.epoch) this.lineFresh = false;
     if (this.candidate?.epoch === p.epoch) {
-      const { text, cols } = this.candidate;
+      const { cols } = this.candidate, text = promptKey(this.candidate.text);
       const known = trustedPrompts.findIndex((t) => t.text === text);
       if (known >= 0) trustedPrompts.splice(known, 1);
       trustedPrompts.unshift({ text, cols });
@@ -400,13 +574,21 @@ class LocalEcho {
    * dropped keys' echo is still unaccounted for. A guess placed on an up to
    * date screen that failed means typing isn't echoed as text here (vi
    * command mode), so the prompt isn't trusted until the next Enter. */
-  fail() {
+  fail(late = false) {
     const [first] = this.predictions, last = this.predictions.at(-1);
-    if (first && !first.blind) this.promptTrust = false;
-    this.predictions = [];
+    // Placed on an old screen, and hidden: it is placed again once the
+    // server has answered the key before it.
+    if (first.blind && !this.settled() && !late) return;
+    if (!first.blind) this.promptTrust = false;
     this.input = null;
+    if (this.screen && !late) {
+      this.unguessedSeq = Math.max(this.unguessedSeq, first.seq);
+      this.replace();
+      return;
+    }
+    this.predictions = [];
     this.epoch++;
-    this.unguessedSeq = Math.max(this.unguessedSeq, last?.seq ?? this.sent);
+    this.unguessedSeq = Math.max(this.unguessedSeq, last.seq);
   }
 
   /** Cells for the overlay: the visible guesses, styled like the word they
@@ -421,18 +603,19 @@ class LocalEcho {
       cells.delete(key);
       cells.set(key, cell);
     };
-    const blank = (row, col) => put({ ch: " ", row, col, width: 1, guess: false, fg: null, bold: false });
+    const blank = (row, col, bg = null) => put({ ch: " ", row, col, width: 1, guess: false, fg: null, bold: false, bg });
     const typed = guesses.filter((p) => !p.erase);
     const first = typed[0];
     const left = first?.col > 0 ? this.cellAt(first.row, first.col - 1) : null;
     // Syntax highlighters color a word as a whole, so the word being extended
     // is the best guess for the new character's style.
-    const style = left?.getChars().trim() ? cellStyle(left) : { fg: null, bold: false };
+    const style = left?.getChars().trim() ? cellStyle(left) : { fg: null, bold: false, bg: left ? cellStyle(left).bg : null };
     for (const p of guesses) {
       if (p.erase) blank(p.row, p.col);
-      else put({ ch: p.ch, row: p.row, col: p.col, width: p.width, guess: true, ...(p.ch === " " ? { fg: null, bold: false } : style) });
+      else put({ ch: p.ch, row: p.row, col: p.col, width: p.width, guess: true, ...(p.ch === " " ? { fg: null, bold: false, bg: style.bg } : style) });
     }
     const last = guesses.at(-1);
+    if (this.screen) return this.screenLayout(guesses, cells, put, blank, style.bg);
     if (typed.length < guesses.length) {
       // The real cursor is past the erased cells: hide it too.
       const buf = this.term.buffer.active;
@@ -451,12 +634,36 @@ class LocalEcho {
       // the shell will drop the rest of it, so hide it now instead of leaving
       // a stale tail after the guesses until the echo arrives. A long
       // suggestion continues on soft-wrapped rows below, so those go too.
-      for (let col = end(last); col < this.term.cols; col++) if (this.cellAt(last.row, col)?.getChars()) blank(last.row, col);
+      for (let col = end(last), edge = this.edge(last.row, col); col < edge; col++) if (this.cellAt(last.row, col)?.getChars()) blank(last.row, col);
       for (let row = last.row + 1; row < this.term.rows && this.lineAt(row)?.isWrapped; row++) {
         for (let col = 0; col < this.term.cols; col++) if (this.cellAt(row, col)?.getChars()) blank(row, col);
       }
     }
-    return { cells: [...cells.values()], cursor: { row: last.row, col: end(last) } };
+    return { cells: [...cells.values()], cursor: { row: last.row, col: end(last), drawn: false } };
+  }
+
+  /** The rest of `layout` on a program's own screen: text after the cursor
+   * moves right as far as its pane allows, and a grayed-out hint disappears. */
+  screenLayout(guesses, cells, put, blank, bg) {
+    const last = guesses.at(-1), row = last.row;
+    const cursor = this.cursor();
+    const from = cursor?.row === row ? cursor.col : guesses[0].col;
+    const tail = this.tail(row, from), edge = this.edge(row, from), shift = end(last) - from;
+    const hint = tail.slice(cursor?.drawn ? 1 : 0).some((c) => c?.isFaint?.());
+    for (let i = 0; i < tail.length; i++) {
+      const col = from + i;
+      if (col >= end(last) && (hint || i < shift)) blank(row, col, bg);
+    }
+    if (!hint && shift > 0) {
+      for (let i = 0; i < tail.length && from + i + shift < edge; i++) {
+        const cell = tail[i];
+        if (cell?.getWidth()) put({ ch: cell.getChars() || " ", row, col: from + i + shift, width: cell.getWidth(), guess: false, ...cellStyle(cell), ...(cell.isInverse() ? { bg } : {}) });
+      }
+    }
+    // The cursor the screen still shows is behind the guesses: hide it.
+    const shown = cursor?.row === row ? cursor.col : -1;
+    if (shown >= 0 && shown !== end(last) && !cells.has(`${row},${shown}`)) blank(row, shown, bg);
+    return { cells: [...cells.values()], cursor: { row, col: end(last), drawn: !!cursor?.drawn } };
   }
 }
 
@@ -465,9 +672,20 @@ function end(p) {
   return p.erase ? p.col : p.col + p.width;
 }
 
-/** A cell's foreground as CSS (null for the theme default) and weight. */
+/** What a prompt is recognized by: clocks and counters in it change. */
+function promptKey(text) {
+  return text.replace(/\d/g, "0");
+}
+
+/** Columns a typed text takes. */
+function cells(text) {
+  return [...text].reduce((n, ch) => n + charCells(ch), 0);
+}
+
+/** A cell's colors as CSS (null for the theme default) and weight. */
 function cellStyle(cell) {
   const isDefault = cell.cell?.fgIsDefault ?? true;
   const fg = isDefault ? null : `#${cell.getFgColor().toString(16).padStart(6, "0")}`;
-  return { fg, bold: !!cell.isBold?.() };
+  const bg = cell.cell?.bgIsDefault ?? true ? null : `#${cell.getBgColor().toString(16).padStart(6, "0")}`;
+  return { fg, bg, bold: !!cell.isBold?.() };
 }

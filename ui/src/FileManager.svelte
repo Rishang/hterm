@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { fileIcon } from "./fileIcon.js";
   import { placeContextMenu } from "./contextMenu.js";
@@ -55,10 +55,12 @@
   /** @param {TreeNode[]} fresh @param {TreeNode[]} old @returns {TreeNode[]} */
   function mergeTree(fresh, old) {
     const oldMap = new Map(old.map(n => [n.path, n]));
+    // Rows that stay are kept as the same object: they aren't drawn again, and a
+    // listing still on its way into one isn't lost. A closed folder is replaced,
+    // so that it is listed again when opened.
     return fresh.map(n => {
       const prev = oldMap.get(n.path);
-      if (prev?.is_dir && prev.open) return { ...n, open: true, loaded: prev.loaded, children: prev.children };
-      return n;
+      return prev && prev.is_dir === n.is_dir && (prev.open || !prev.loaded) ? prev : n;
     });
   }
 
@@ -75,6 +77,7 @@
   }
 
   async function loadRoot(force = false) {
+    if (!untrack(() => visible)) return; // listed when it shows
     const requestedRoot = root;
     error = "";
     try {
@@ -100,9 +103,30 @@
   }
 
   async function refreshDirs(paths, force = false) {
-    const results = await Promise.allSettled([...new Set(paths)].map(path => refreshDir(path, force)));
-    const failed = results.find(result => result.status === "rejected");
+    const dirs = [...new Set(paths)];
+    const results = await Promise.allSettled(dirs.map(path => refreshDir(path, force)));
+    // A folder that was itself deleted is gone from the tree by now.
+    const failed = results.find((result, i) => result.status === "rejected" && (dirs[i] === root || findNode(dirs[i])));
     if (failed) error = String(failed.reason);
+  }
+
+  /** Directories reported as changed and not listed again yet. */
+  let changedDirs = [];
+  let refreshingChanged = false;
+
+  /** One listing at a time: a busy directory reports changes faster than a
+   * slow link can list it. */
+  async function refreshChanged(dirs) {
+    changedDirs.push(...dirs);
+    if (refreshingChanged) return;
+    refreshingChanged = true;
+    try {
+      while (changedDirs.length) {
+        const batch = changedDirs;
+        changedDirs = [];
+        await refreshDirs(batch, true);
+      }
+    } finally { refreshingChanged = false; }
   }
 
   /** @param {TreeNode} node */
@@ -573,6 +597,10 @@
 
   /** @type {EventSource|null} */
   let watchSource = null;
+  /** A background tab gives up its stream: browsers allow six connections per
+   * server on HTTP/1.1, and with those taken nothing else loads. */
+  let pageShown = $state(!document.hidden);
+  const shown = $derived(visible && pageShown);
   /** POST target for the watched-directory set; supplied by the stream's `endpoint` event. */
   let watchEndpoint = "";
   let sentWatchDirs = "";
@@ -621,11 +649,11 @@
   }
 
   function startWatching() {
-    if (!visible || watchSource) return;
+    if (!shown || watchSource) return;
     const source = new EventSource(`${basePath}/api/files/watch`);
     watchSource = source;
     source.addEventListener("endpoint", (e) => {
-      if (watchSource !== source || !visible) return;
+      if (watchSource !== source || !shown) return;
       // Browsers reconnect a dropped stream on their own, which yields a fresh
       // session id — the watch set has to be re-declared against it.
       watchEndpoint = e.data;
@@ -635,7 +663,7 @@
     source.addEventListener("change", (e) => {
       try {
         const { dirs } = JSON.parse(e.data);
-        if (Array.isArray(dirs) && dirs.length) void refreshDirs(dirs, true);
+        if (Array.isArray(dirs) && dirs.length) void refreshChanged(dirs);
       } catch { /* malformed payload — nothing to refresh */ }
     });
     source.addEventListener("error", () => { watchEndpoint = ""; });
@@ -644,7 +672,7 @@
   // Re-declare the watch set when folders open or close, or the root changes.
   $effect(() => {
     visibleDirs();
-    if (!visible) {
+    if (!shown) {
       stopWatching();
       return;
     }
@@ -665,12 +693,15 @@
     }
     // A terminal may have reported its directory while the config request was in
     // flight; a live shell outranks the remembered root.
-    if (!autoCdApplied) {
-      if (initialRoot) root = initialRoot;
-      loadRoot();
-    }
-    if (visible) startWatching();
+    if (!autoCdApplied && initialRoot) root = initialRoot;
+    loadRoot();
+    startWatching();
   }
+
+  // Nothing is watched while the explorer is out of sight: list it again.
+  $effect(() => {
+    if (shown && initialized) void untrack(() => refreshChanged(visibleDirs()));
+  });
 
   $effect(() => {
     if (!visible || initialized) return;
@@ -682,7 +713,7 @@
 <!-- Any right-click dismisses the open menu, in the capture phase so it runs
      before handlers that stop the event (the terminal's own menu); a tree row
      then reopens the menu for itself. -->
-<svelte:document onclick={onDocClick} onkeydown={onDocKeydown} oncontextmenucapture={onDocClick} />
+<svelte:document onvisibilitychange={() => { pageShown = !document.hidden; }} onclick={onDocClick} onkeydown={onDocKeydown} oncontextmenucapture={onDocClick} />
 
 <div class="fm-sidebar">
   <!-- Header -->

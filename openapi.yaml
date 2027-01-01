@@ -324,6 +324,11 @@ paths:
           as password prompts do). Sent 50 ms after input reaches the shell, behind
           any output produced in that time, and when the hidden state changes. Local
           echo uses it to know the screen shows the effect of earlier keys.
+        - `0x0a`: Output acknowledgement (client → server, u32 BE count of `0x01`
+          payload bytes drawn on this connection, wrapping). Once a client sends it
+          (0 after connecting), the server stops reading the shell with about
+          128 KiB unacknowledged, which keeps output from piling up in a proxy or
+          tunnel ahead of a keystroke's echo.
 
         **Query Parameters** (if `url_arg` and `writable` are enabled):
         - `arg`: Repeated parameter for shell arguments (e.g., `?arg=-c&arg=ls`)

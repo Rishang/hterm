@@ -1,0 +1,29 @@
+diff --git a/lib/renderer.ts b/lib/renderer.ts
+index 80e77fb..3d48756 100644
+--- a/lib/renderer.ts
++++ b/lib/renderer.ts
+@@ -270,7 +270,7 @@ export class CanvasRenderer {
+ 
+   constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
+     this.canvas = canvas;
+-    const ctx = canvas.getContext('2d', { alpha: true });
++    const ctx = canvas.getContext('2d', { alpha: false }); // hterm: the background is always opaque, and this allows subpixel text
+     if (!ctx) {
+       throw new Error('Failed to get 2D rendering context');
+     }
+@@ -466,6 +466,15 @@ export class CanvasRenderer {
+       forceAll = true;
+     }
+ 
++    // hterm: the scale factor changes when the window moves to another screen
++    // or the page is zoomed. Without this the browser stretches the canvas,
++    // and text stays blurry.
++    const pixelRatio = window.devicePixelRatio || 1;
++    if (pixelRatio !== this.devicePixelRatio) {
++      this.devicePixelRatio = pixelRatio;
++      this.remeasureFont();
++    }
++
+     // Resize canvas if dimensions changed
+     const needsResize =
+       this.canvas.width !== Math.round(dims.cols * this.metrics.width * this.devicePixelRatio) ||

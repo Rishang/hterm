@@ -304,6 +304,8 @@ async fn main() {
         lsp: std::sync::Mutex::new(lsp::LspManager::default()),
     });
 
+    tokio::spawn(lsp::reap_idle_sessions(Arc::clone(&state)));
+
     // ── Router ────────────────────────────────────────────────────────────────
     let bp = cfg.base_path.clone();
 
@@ -560,8 +562,11 @@ async fn serve_index(
 const INDEX_CSP: &str =
     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 
-async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> impl IntoResponse {
-    match Assets::get(&path) {
+async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> axum::response::Response {
+    // The UI build keeps only a .gz of every file worth compressing; all browsers accept it.
+    let gzipped = Assets::get(&format!("{path}.gz"));
+    let encoding = gzipped.is_some().then_some([(axum::http::header::CONTENT_ENCODING, "gzip")]);
+    match gzipped.or_else(|| Assets::get(&path)) {
         Some(content) => {
             let mime = mime_guess::from_path(&path).first_or_octet_stream();
             // Vite content-hashes every file under assets/, so a new build gets
@@ -570,6 +575,7 @@ async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> 
             let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
             (
                 [(axum::http::header::CONTENT_TYPE, mime.as_ref()), (axum::http::header::CACHE_CONTROL, cache)],
+                encoding,
                 content.data,
             )
                 .into_response()
