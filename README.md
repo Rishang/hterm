@@ -54,6 +54,7 @@ Perfect for remote access, AI agent integration, and collaborative debugging.
 - Read-only mode by default (no input, writes or command execution)
 - TLS/SSL support
 - Cross-origin WebSocket upgrades are always refused (`Origin` must match `Host` or an `--allowed-host`)
+- Other sites cannot show the terminal in a frame, unless you list them with `--frame-ancestor`
 - DNS-rebinding guard: without Basic auth, only loopback, IP and `--allowed-host` names are served
 
 ### 🤖 **AI Integration**
@@ -467,6 +468,7 @@ OPTIONS:
     -c, --credential <USER:PASS>   HTTP Basic Auth
     -A, --auth-header <HEADER>     Reverse proxy auth header name (Host guard stays on)
         --allowed-host <HOST>      Serve this Host name without Basic auth (repeatable)
+        --frame-ancestor <ORIGIN>  Let pages on this origin frame the terminal (repeatable)
     -a, --url-arg                  Allow URL query arguments (needs --writable)
 
     # Routing
