@@ -443,9 +443,9 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
     let mut coalesce = BytesMut::with_capacity(MAX_COALESCE_SIZE + 1);
     coalesce.extend_from_slice(&[MSG_OUTPUT]);
 
-    let mut ping_ticker = time::interval(ping_interval);
-    // Default `Burst` would fire every tick missed during heavy output back to
-    // back, filling the small outbound queue with pings instead of output.
+    let mut ping_ticker = time::interval(ping_interval.max(Duration::from_secs(1))); // a zero period panics
+                                                                                     // Default `Burst` would fire every tick missed during heavy output back to
+                                                                                     // back, filling the small outbound queue with pings instead of output.
     ping_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     ping_ticker.tick().await; // discard the immediate first tick
     let mut busy_ticker = time::interval(BUSY_ACK_INTERVAL);
@@ -540,7 +540,7 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
             // ── Keepalive ping (merged here — avoids a 4th task + ~64 KiB stack)
             // A full queue means frames are already flowing, so the connection
             // is alive; skip the ping rather than block keystrokes behind it.
-            _ = ping_ticker.tick() => {
+            _ = ping_ticker.tick(), if !ping_interval.is_zero() => {
                 if let Err(mpsc::error::TrySendError::Closed(_)) = out_tx.try_send(Message::Ping(Bytes::new())) {
                     break;
                 }
@@ -772,6 +772,24 @@ mod tests {
         pty.abort();
         assert!(acks.len() >= 2, "an ack about every second while backed up: {acks:?}");
         assert!(acks.iter().all(|&seq| seq == 0), "the paste isn't written yet: {acks:?}");
+    }
+
+    #[tokio::test]
+    async fn a_zero_ping_interval_turns_pings_off() {
+        let session = PtySession::spawn("/bin/sleep", &["60".into()], "", "xterm", None, None).unwrap();
+        let (_cmd_tx, input) = test_input();
+        let (out_tx, mut out_rx) = mpsc::channel(WS_OUT_CAP);
+        let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::ZERO));
+        let ping = time::timeout(Duration::from_millis(1200), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Ping(_) = msg {
+                    return;
+                }
+            }
+            panic!("the session ended");
+        });
+        assert!(ping.await.is_err(), "no ping is sent");
+        pty.abort();
     }
 
     /// Ctrl+C typed behind a paste into a slow reader waits only for what the

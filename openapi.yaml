@@ -684,7 +684,7 @@ paths:
         Absolute paths of every file under the server's working directory, one
         per line, for the command palette. Uses `rg --files` (honours
         .gitignore), then `fd`, then `find` without `.git`, `node_modules`,
-        `dist`, and `target`. Capped at 200,000 paths. Runs without a shell, so
+        `dist`, and `target`. Capped at 200,000 paths or 10 MiB. Runs without a shell, so
         it works in read-only mode.
       tags:
         - terminal
@@ -717,7 +717,8 @@ paths:
         with a `__RG__` line (`path:line:column:text` lines follow) or a
         `__GREP__` line (`path:line:text`). At most 2,001 result lines are
         returned; the browser shows 2,000 and treats the extra one as
-        "truncated". Runs without a shell, so it works in read-only mode.
+        "truncated". Output also stops at 10 MiB, after the last whole line;
+        `X-Hterm-Truncated` tells when either limit was hit. Runs without a shell, so it works in read-only mode.
       tags:
         - terminal
       security:
@@ -764,6 +765,12 @@ paths:
       responses:
         '200':
           description: Mode marker line followed by matching lines
+          headers:
+            X-Hterm-Truncated:
+              description: "`true` when a limit cut the results short"
+              schema:
+                type: string
+                enum: ["true", "false"]
           content:
             text/plain:
               schema:
