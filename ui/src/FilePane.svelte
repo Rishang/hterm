@@ -1,7 +1,5 @@
 <script>
-  import { onDestroy } from "svelte";
   import CodeEditor, { supportedLangs } from "./CodeEditor.svelte";
-  import { callTool } from "./toolsApi.js";
   import { lspLanguageForPath, lspServerForLanguage } from "./autocomplete/lsp.js";
   import { marked } from "marked";
   import DOMPurify from "dompurify";
@@ -9,13 +7,10 @@
 
   const basePath = import.meta.env.DEV ? "" : window.location.pathname.replace(/\/$/, "");
 
-  /** @type {{ tab: import("./App.svelte").FileTab | null | undefined, active?: boolean, reveal?: { path: string, line: number, column: number, length: number, focus: boolean, nonce: number } | null, lspServers?: Record<string, string>, autosave?: { enabled: boolean, delay: number }, editorStateFor?: (path: string, language: string) => import("@codemirror/state").EditorState | null, onEditorState?: (state: import("@codemirror/state").EditorState | undefined, path: string, language: string) => void, onFocus?: () => void, onOpenSidebar?: () => void }} */
-  let { tab, active = true, reveal = null, lspServers = {}, autosave = { enabled: true, delay: 1000 }, editorStateFor = () => null, onEditorState = () => {}, onFocus, onOpenSidebar } = $props();
+  /** @type {{ tab: import("./App.svelte").FileTab | null | undefined, active?: boolean, reveal?: { path: string, line: number, column: number, length: number, focus: boolean, nonce: number } | null, lspServers?: Record<string, string>, readonly?: boolean, editorStateFor?: (path: string, language: string) => import("@codemirror/state").EditorState | null, onEditorState?: (state: import("@codemirror/state").EditorState | undefined, path: string, language: string) => void, onedit?: (path: string, value: string) => void, onsave?: (path: string, options?: { overwrite?: boolean }) => void, onreload?: (tab: import("./App.svelte").FileTab) => void, onFocus?: () => void, onOpenSidebar?: () => void }} */
+  let { tab, active = true, reveal = null, lspServers = {}, readonly = false, editorStateFor = () => null, onEditorState = () => {}, onedit = () => {}, onsave = () => {}, onreload = () => {}, onFocus, onOpenSidebar } = $props();
   let lspEnvironment = $state(null);
   let environmentRequest = 0;
-  let autosaveTimer = null;
-  let saving = false;
-  let saveQueued = false;
   let mdPreviewEl = $state(null);
   let mermaidSeq = 0;
 
@@ -115,61 +110,6 @@
     }
     void refreshLspEnvironment(current);
   });
-
-  function scheduleAutosave() {
-    if (!autosave.enabled || !tab || tab.editContent === tab.content) return;
-    clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(() => {
-      autosaveTimer = null;
-      void saveTab();
-    }, autosave.delay);
-  }
-
-  function onEditorChange(value) {
-    if (!tab) return;
-    tab.editContent = value;
-    scheduleAutosave();
-  }
-
-  async function saveTab() {
-    clearTimeout(autosaveTimer);
-    autosaveTimer = null;
-    const current = tab;
-    if (!current || current.editContent === current.content) return;
-    if (saving) {
-      saveQueued = true;
-      return;
-    }
-
-    saving = true;
-    const content = current.editContent;
-    current.saveStatus = "saving";
-    try {
-      await callTool(basePath, "write_file", { path: current.path, content });
-      current.content = content;
-      current.saveStatus = "saved";
-      setTimeout(() => {
-        if (current.saveStatus === "saved") current.saveStatus = "";
-      }, 2000);
-    } catch {
-      current.saveStatus = "error";
-    } finally {
-      saving = false;
-      if (saveQueued || (autosave.enabled && current.editContent !== current.content)) {
-        saveQueued = false;
-        scheduleAutosave();
-      }
-    }
-  }
-
-  $effect(() => {
-    if (!autosave.enabled) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
-  });
-
-  onDestroy(() => clearTimeout(autosaveTimer));
 </script>
 
 <div id="file-content" role="region" aria-label="File editor" onpointerdown={onFocus}>
@@ -200,26 +140,41 @@
         <div class="fm-md-preview" bind:this={mdPreviewEl}>{@html renderMarkdown(tab.editContent)}</div>
       {/if}
     {:else}
-      {#key tab.id + tab.langOverride}
+      {#key `${tab.id}\0${tab.langOverride}\0${readonly}`}
         <CodeEditor
           path={tab.path}
           value={tab.editContent}
           lang={tab.langOverride}
+          {readonly}
           savedState={editorStateFor(tab.path, tab.langOverride)}
           {lspServers}
           onlsenvironment={(environment) => { lspEnvironment = environment; }}
           {active}
           {reveal}
           externalEdit={tab.externalEdit ?? 0}
-          onchange={onEditorChange}
+          onchange={onedit}
           onsavedstate={onEditorState}
-          onsave={saveTab}
+          {onsave}
         />
       {/key}
     {/if}
 
+    {#if tab.saveStatus === "conflict"}
+      <div class="fm-save-notice" role="alert">
+        <span>This file was changed or removed on disk, so your edits are not saved.</span>
+        <button class="fm-preview-btn" type="button" onclick={() => onreload(tab)}>Discard my edits</button>
+        <button class="fm-preview-btn" type="button" onclick={() => onsave(tab.path, { overwrite: true })}>Overwrite file</button>
+      </div>
+    {:else if tab.saveStatus === "error"}
+      <div class="fm-save-notice" role="alert">
+        <span>Not saved: {tab.saveError}</span>
+        <button class="fm-preview-btn" type="button" onclick={() => onsave(tab.path)}>Retry</button>
+      </div>
+    {/if}
+
     <div class="fm-breadcrumb">
       <span class="fm-bc-part">{tab.path}</span>
+      {#if readonly}<span class="fm-lsp-environment" title="Start hterm with --writable to edit files">Read-only</span>{/if}
       {#if lspEnvironment}
         <span class="fm-lsp-environment" title={lspEnvironment.path ?? "System language environment"}>LSP: {lspEnvironment.kind === "venv" ? `venv (${lspEnvironment.name})` : "global"}</span>
       {/if}

@@ -13,10 +13,10 @@
    * each keystroke.
    */
 
-  /** @type {{ open?: boolean, focusTrigger?: number, replaceTrigger?: number, root?: string, openFileAt: (path: string, line: number, column: number, length: number, focus?: boolean) => void, bufferContent?: (path: string) => string | null, setBufferContent?: (path: string, next: string) => boolean, onClose?: () => void }} */
+  /** @type {{ open?: boolean, focusTrigger?: number, replaceTrigger?: number, root?: string, openFileAt: (path: string, line: number, column: number, length: number, focus?: boolean) => void, editOpenFile?: (path: string, transform: (text: string) => string) => Promise<"closed" | "unchanged" | "saved" | "unsaved">, onClose?: () => void }} */
   let {
     open = false, focusTrigger = 0, replaceTrigger = 0, root = "/", openFileAt,
-    bufferContent = () => null, setBufferContent = () => false,
+    editOpenFile = async () => "closed",
     onClose = () => {},
   } = $props();
 
@@ -170,8 +170,8 @@
   /**
    * Rewrite a set of hits.
    *
-   * A file that is open in a tab is rewritten in its buffer, exactly as VS Code
-   * edits open editors in place; anything else is read and written on disk.
+   * A file that is open in a tab is rewritten through that tab, which saves it
+   * when autosave is on; anything else is read and written on disk.
    * Hits whose text no longer matches (the file changed since the search) are
    * refused by the core rather than guessed at, and reported as skipped.
    * @param {import("./globalSearch.js").SearchHit[]} targets
@@ -189,23 +189,28 @@
     let occurrences = 0;
     let fileCount = 0;
     let stale = 0;
-    let editedBuffer = false;
+    let unsaved = 0;
     const failures = [];
 
     for (const group of groupByFile(targets, "")) {
       const { path } = group;
       const fileHits = group.hits.map(({ hit }) => hit);
       try {
-        const buffered = bufferContent(path);
-        const original = buffered !== null ? buffered : await readFileText(basePath, path);
-        if (original === null) continue; // binary — nothing to replace
-        const { text, applied, skipped } = replaceHitsInText(original, fileHits, term, opts, replaceValue);
-        stale += skipped;
-        if (!applied || text === original) continue;
-        if (buffered !== null) {
-          setBufferContent(path, text);
-          editedBuffer = true;
-        } else {
+        let applied = 0;
+        const replace = (original) => {
+          const result = replaceHitsInText(original, fileHits, term, opts, replaceValue);
+          stale += result.skipped;
+          applied = result.applied;
+          return result.text;
+        };
+        const outcome = await editOpenFile(path, replace);
+        if (outcome === "unchanged") continue;
+        if (outcome === "unsaved") unsaved++;
+        if (outcome === "closed") {
+          const original = await readFileText(basePath, path);
+          if (original === null) continue; // binary — nothing to replace
+          const text = replace(original);
+          if (text === original) continue;
           await writeFileText(basePath, path, text);
         }
         occurrences += applied;
@@ -218,6 +223,7 @@
     replacing = false;
     const parts = [];
     if (occurrences) parts.push(`Replaced ${occurrences} occurrence${occurrences === 1 ? "" : "s"} in ${fileCount} file${fileCount === 1 ? "" : "s"}`);
+    if (unsaved) parts.push(`${unsaved} open file${unsaved === 1 ? "" : "s"} not saved yet (autosave is off)`);
     if (stale) parts.push(`${stale} skipped (file changed since the search)`);
     if (!occurrences && !stale && !failures.length) parts.push("Nothing to replace");
     replaceNotice = parts.join(" · ");
@@ -225,7 +231,7 @@
 
     // Disk search cannot see unsaved editor buffers. Clear those stale results
     // until the user explicitly searches again; otherwise refresh disk results.
-    if (editedBuffer) {
+    if (unsaved) {
       clearResults();
       unapplied = true;
     } else {
