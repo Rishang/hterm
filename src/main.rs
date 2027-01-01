@@ -111,6 +111,11 @@ struct Cli {
     #[arg(long = "allowed-host")]
     allowed_hosts: Vec<String>,
 
+    /// Let pages on this origin (e.g. http://localhost:8080) show the terminal in
+    /// a frame (repeatable); by default only hterm's own pages can
+    #[arg(long = "frame-ancestor", value_name = "ORIGIN")]
+    frame_ancestors: Vec<String>,
+
     /// Allow clients to pass extra shell arguments via ?arg=value in the URL
     /// (ignored without --writable)
     #[arg(short = 'a', long = "url-arg")]
@@ -239,6 +244,11 @@ async fn main() {
         // URL arguments are command execution, which read-only mode forbids.
         tracing::warn!("--url-arg is ignored without --writable");
         cfg.url_arg = false;
+    }
+
+    if let Some(bad) = cfg.frame_ancestors.iter().find(|o| !is_origin(o)) {
+        tracing::error!("Invalid frame ancestor {bad:?}: use http(s)://host[:port] with a host name or IPv4 address");
+        std::process::exit(1);
     }
 
     // ── Pre-compute Basic Auth expected header value ──────────────────────────
@@ -378,6 +388,7 @@ fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
     if let Some(c) = cli.credential    { cfg.credential    = c; }
     if let Some(a) = cli.auth_header   { cfg.auth_header   = a; }
     if !cli.allowed_hosts.is_empty()   { cfg.allowed_hosts.extend(cli.allowed_hosts); }
+    if !cli.frame_ancestors.is_empty() { cfg.frame_ancestors.extend(cli.frame_ancestors); }
     if cli.url_arg                     { cfg.url_arg       = true; }
     if let Some(b) = cli.base_path     { cfg.base_path     = b.trim_end_matches('/').to_string(); }
     if let Some(i) = cli.index         { cfg.index_path    = i; }
@@ -551,11 +562,12 @@ async fn serve_index(
     if let Some(content) = state.custom_index {
         // A user-supplied index may rely on inline scripts, so it only gets the
         // anti-framing directive.
-        ([(axum::http::header::CONTENT_SECURITY_POLICY, "frame-ancestors 'self'")], axum::response::Html(content))
+        ([(axum::http::header::CONTENT_SECURITY_POLICY, frame_policy(&state.config))], axum::response::Html(content))
             .into_response()
     } else {
         if let Some(content) = Assets::get("index.html") {
-            return ([(axum::http::header::CONTENT_SECURITY_POLICY, INDEX_CSP)], axum::response::Html(content.data))
+            let policy = format!("{INDEX_CSP}; {}", frame_policy(&state.config));
+            return ([(axum::http::header::CONTENT_SECURITY_POLICY, policy)], axum::response::Html(content.data))
                 .into_response();
         }
         StatusCode::NOT_FOUND.into_response()
@@ -566,9 +578,30 @@ async fn serve_index(
 /// untrusted and render same-origin, so only bundled scripts may run.
 /// `wasm-unsafe-eval` is required by ghostty-web's WebAssembly core; styles stay
 /// unrestricted because CodeMirror and mermaid inject them at runtime.
-/// `frame-ancestors` stops other sites framing the terminal (clickjacking).
-const INDEX_CSP: &str =
-    "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+const INDEX_CSP: &str = "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'";
+
+/// Stops other sites framing the terminal (clickjacking), except the origins
+/// the operator listed.
+fn frame_policy(cfg: &AppConfig) -> String {
+    std::iter::once("frame-ancestors 'self'")
+        .chain(cfg.frame_ancestors.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A plain `http(s)://host[:port]`. Wildcards, paths and anything that could
+/// add another directive to the policy are refused, and so are IPv6 addresses:
+/// CSP has no syntax for them, so browsers would silently ignore the entry.
+fn is_origin(value: &str) -> bool {
+    let Some(authority) = value.strip_prefix("http://").or_else(|| value.strip_prefix("https://")) else {
+        return false;
+    };
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
+    !host.is_empty()
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
+}
 
 async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> axum::response::Response {
     // The UI build keeps only a .gz of every file worth compressing; all browsers accept it.
@@ -764,6 +797,33 @@ fn base64_encode(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_listed_origins_may_frame_the_terminal() {
+        let mut cfg = super::AppConfig::default();
+        assert_eq!(super::frame_policy(&cfg), "frame-ancestors 'self'");
+        cfg.frame_ancestors = vec!["http://a.localhost:8787".into(), "https://b.example".into()];
+        assert_eq!(super::frame_policy(&cfg), "frame-ancestors 'self' http://a.localhost:8787 https://b.example");
+
+        assert!(cfg.frame_ancestors.iter().all(|o| super::is_origin(o)));
+        for bad in [
+            "",
+            "*",
+            "http://",
+            "http://*",
+            "https:",
+            "a.example",
+            "http://a/b",
+            "http://a; script-src *",
+            "http://a b",
+            "http://:80",
+            "http://a:",
+            "http://a:+80",
+            "http://[::1]:80",
+        ] {
+            assert!(!super::is_origin(bad), "{bad}");
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn accepted_connections_inherit_the_unsent_limit() {

@@ -33,7 +33,7 @@ info:
     All routes can be prefixed with a custom base path using the `--base-path` flag.
     Example: `--base-path /terminal` results in routes like `/terminal/api/config`
 
-  version: 0.4.3
+  version: 0.4.4
   contact:
     name: GitHub Repository
     url: https://github.com/Rishang/hterm
@@ -76,6 +76,9 @@ paths:
         so previewed files cannot run scripts and other sites cannot frame the
         terminal. A custom `--index` page may need inline scripts, so it only gets
         `frame-ancestors 'self'`.
+
+        Each `--frame-ancestor` origin (`frameAncestors` in the config file) is
+        added after `frame-ancestors 'self'`, so its pages can frame the terminal.
       tags:
         - assets
       security:

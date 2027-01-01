@@ -97,6 +97,11 @@ pub struct AppConfig {
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
 
+    /// Origins (`http://host:port`) whose pages may show the terminal in a frame,
+    /// besides hterm's own. Empty keeps every other site out (clickjacking).
+    #[serde(default)]
+    pub frame_ancestors: Vec<String>,
+
     // ── Reverse-proxy / routing ───────────────────────────────────────────────
     /// URL prefix for reverse-proxy deployments (e.g. `/terminal`).
     #[serde(default)]
@@ -187,6 +192,7 @@ impl Default for AppConfig {
             credential:    String::new(),
             auth_header:   String::new(),
             allowed_hosts: Vec::new(),
+            frame_ancestors: Vec::new(),
             base_path:     String::new(),
             index_path:    String::new(),
             url_arg:       false,
