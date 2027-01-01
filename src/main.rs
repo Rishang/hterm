@@ -1,6 +1,7 @@
 mod config;
 mod lsp;
 mod mcp;
+mod paths;
 mod pty;
 mod rest;
 mod tools;
@@ -202,6 +203,12 @@ async fn main() {
     apply_cli_overrides(&mut cfg, cli);
 
     // ── Validation ────────────────────────────────────────────────────────────
+    #[cfg(windows)]
+    if cfg.uid.is_some() || cfg.gid.is_some() || !cfg.unix_socket.is_empty() {
+        // Refused rather than ignored: both are there to limit who can do what.
+        tracing::error!("uid, gid and the Unix socket are not supported on Windows");
+        std::process::exit(1);
+    }
     if !Path::new(&cfg.shell).exists() {
         tracing::error!("Shell not found: {}", cfg.shell);
         std::process::exit(1);
@@ -250,9 +257,9 @@ async fn main() {
             writable: cfg.writable,
             url_arg: cfg.url_arg,
             cwd: if cfg.cwd.is_empty() {
-                std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "/".to_string())
+                std::env::current_dir().map(|p| paths::to_wire(&p)).unwrap_or_else(|_| "/".to_string())
             } else {
-                cfg.cwd.clone()
+                paths::to_wire(Path::new(&cfg.cwd))
             },
         })
         .unwrap()
@@ -352,7 +359,6 @@ async fn main() {
 
 // ── Unix domain socket server ─────────────────────────────────────────────────
 
-#[cfg(unix)]
 /// Overlays explicitly passed CLI flags onto the loaded JSON config.
 #[rustfmt::skip] // aligned table: one flag per row
 fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
@@ -383,6 +389,7 @@ fn apply_cli_overrides(cfg: &mut AppConfig, cli: Cli) {
     if let Some(k) = cli.ssl_key       { cfg.ssl_key       = k; }
 }
 
+#[cfg(unix)]
 async fn serve_unix(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     use tokio::net::UnixListener;
 
@@ -504,6 +511,7 @@ async fn serve_tcp(app: Router, cfg: &AppConfig, shutdown_rx: tokio::sync::watch
 /// outbound queue is (`WS_OUT_CAP`). Past this the socket stops taking writes,
 /// so a slow client backpressures the shell instead. 32 KiB keeps two output
 /// frames ready for when ACKs arrive, enough to keep the link full.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TCP_UNSENT_LIMIT: i32 = 32 * 1024;
 
 /// Sets `TCP_NOTSENT_LOWAT` on the listener; Linux copies it to every accepted
@@ -635,18 +643,17 @@ async fn serve_exec(
     }
 
     let mut command = Command::new(&cfg.shell);
-    command.arg("-c");
-    command.arg(&payload.cmd);
+    #[cfg(windows)]
+    if Path::new(&cfg.shell).file_stem().is_some_and(|name| name.eq_ignore_ascii_case("cmd")) {
+        // cmd has no -c, and takes the rest of the line as it is.
+        command.raw_arg(format!("/d /s /c \"{}\"", payload.cmd));
+    } else {
+        command.arg("-c").arg(&payload.cmd);
+    }
+    #[cfg(not(windows))]
+    command.arg("-c").arg(&payload.cmd);
 
-    // Attempt privilege drop to match CLI
-    #[cfg(unix)]
-    if let Some(uid) = cfg.uid {
-        command.uid(uid);
-    }
-    #[cfg(unix)]
-    if let Some(gid) = cfg.gid {
-        command.gid(gid);
-    }
+    tools::run_as_configured_user(&mut command, cfg);
 
     // Set cwd
     if !cfg.cwd.is_empty() {

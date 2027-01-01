@@ -22,7 +22,12 @@ use tokio::{
     sync::{mpsc, Mutex as AsyncMutex, OnceCell},
 };
 
-use crate::{config::AppConfig, tools, ws::AppState};
+use crate::{
+    config::AppConfig,
+    paths::{canonicalize, file_uri, safe_path},
+    tools,
+    ws::AppState,
+};
 
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(8);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -291,7 +296,7 @@ async fn environment_handler(
     if !tools::check_auth(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let path = PathBuf::from(&query.path);
+    let path = safe_path(&query.path).unwrap_or_default();
     let language = language_id(&query.language, &path);
     let environment = language.map(|language| environment_for(language, &path)).unwrap_or_else(LspEnvironment::global);
     Json(environment).into_response()
@@ -339,7 +344,7 @@ async fn completion_handler(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let empty = || Json(json!({ "items": [], "isIncomplete": false })).into_response();
-    if !Path::new(&request.path).is_absolute() {
+    if safe_path(&request.path).is_none() {
         return empty();
     }
 
@@ -362,7 +367,7 @@ async fn hover_handler(
     if !tools::check_auth(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if request.content.len() > MAX_DOCUMENT_SIZE || !Path::new(&request.path).is_absolute() {
+    if request.content.len() > MAX_DOCUMENT_SIZE || safe_path(&request.path).is_none() {
         return Json(Value::Null).into_response();
     }
 
@@ -396,7 +401,8 @@ impl RequestContext {
 }
 
 fn request_context(request: &CompletionRequest) -> Result<RequestContext, String> {
-    let path = std::fs::canonicalize(&request.path).map_err(|error| error.to_string())?;
+    let path = safe_path(&request.path).ok_or("invalid path")?;
+    let path = canonicalize(&path).map_err(|error| error.to_string())?;
     let language = language_id(&request.language, &path).ok_or("unsupported language")?;
     let server = server_command(language, request.server.as_deref()).ok_or("unsupported language server")?;
     // Marker discovery keys off the source language ("helm", "kubernetes"); the
@@ -646,14 +652,7 @@ impl LspSession {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        if let Some(gid) = config.gid {
-            command.gid(gid);
-        }
-        #[cfg(unix)]
-        if let Some(uid) = config.uid {
-            command.uid(uid);
-        }
+        tools::run_as_configured_user(&mut command, config);
         let mut child = command.spawn().map_err(|error| error.to_string())?;
         let stdin = child.stdin.take().ok_or("language server stdin unavailable")?;
         let stdout = child.stdout.take().ok_or("language server stdout unavailable")?;
@@ -980,15 +979,22 @@ fn python_command(environment: &LspEnvironment) -> PathBuf {
         .root()
         .map(python_command_path)
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("python3"))
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }))
 }
 
 fn environment_program(program: &str, environment: &LspEnvironment) -> PathBuf {
-    environment
-        .root()
-        .map(|root| environment_bin(root).join(program))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from(program))
+    let venv = environment.root().map(environment_bin);
+    #[cfg(windows)]
+    {
+        // npm installs servers as `name.cmd`, which starting `name` doesn't find.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = venv.into_iter().chain(std::env::split_paths(&path)).find_map(|dir| {
+            ["exe", "cmd"].map(|ext| dir.join(format!("{program}.{ext}"))).into_iter().find(|file| file.is_file())
+        });
+        found.unwrap_or_else(|| PathBuf::from(program))
+    }
+    #[cfg(not(windows))]
+    venv.map(|bin| bin.join(program)).filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(program))
 }
 
 fn apply_environment(command: &mut Command, environment: &LspEnvironment) -> Result<(), String> {
@@ -1033,34 +1039,6 @@ fn workspace_root(language: &str, path: &Path) -> PathBuf {
         .find(|candidate| markers.iter().any(|marker| candidate.join(marker).exists()))
         .unwrap_or(directory)
         .to_path_buf()
-}
-
-fn file_uri(path: &Path) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        let path = path.as_os_str().as_bytes();
-        let mut uri = String::with_capacity("file://".len() + path.len());
-        uri.push_str("file://");
-        for &byte in path {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                    uri.push(char::from(byte));
-                }
-                _ => {
-                    uri.push('%');
-                    uri.push(char::from(HEX[usize::from(byte >> 4)]));
-                    uri.push(char::from(HEX[usize::from(byte & 0x0f)]));
-                }
-            }
-        }
-        uri
-    }
-    #[cfg(not(unix))]
-    {
-        format!("file:///{}", path.to_string_lossy().replace('\\', "/").replace(' ', "%20"))
-    }
 }
 
 #[cfg(test)]
@@ -1112,6 +1090,7 @@ mod tests {
 
     /// A server request carrying the same id as our pending request must not be
     /// mistaken for its response.
+    #[cfg(unix)]
     #[tokio::test]
     async fn distinguishes_server_requests_from_responses() {
         let (sender, messages) = mpsc::channel(4);
@@ -1179,10 +1158,5 @@ mod tests {
         assert_eq!(environment.kind, "venv");
         assert_eq!(environment.root(), Some(venv.as_path()));
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn creates_escaped_file_uris() {
-        assert_eq!(file_uri(Path::new("/tmp/a file.rs")), "file:///tmp/a%20file.rs");
     }
 }

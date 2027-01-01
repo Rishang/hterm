@@ -41,7 +41,7 @@ Perfect for remote access, AI agent integration, and collaborative debugging.
 
 ### 🗂️ **Workspace & Editor**
 - File explorer that follows the active terminal directory
-- Live filesystem updates through Linux inotify
+- Live filesystem updates from the operating system, without polling
 - CodeMirror editor with configurable language servers
 - Search across the explorer root (`Ctrl/Cmd+Shift+F`)
 
@@ -82,10 +82,28 @@ Perfect for remote access, AI agent integration, and collaborative debugging.
 
 ### Installation
 
-#### **One-liner install** (Linux/macOS)
+#### **One-liner install**
+Linux (x86_64, arm64) and macOS (Apple Silicon):
 ```bash
-curl -s https://i.jpillora.com/Rishang/hterm! | bash
+curl -fsSL https://raw.githubusercontent.com/Rishang/hterm/main/install.sh | sh
 ```
+
+Windows (x86_64, arm64), in PowerShell:
+```powershell
+irm https://raw.githubusercontent.com/Rishang/hterm/main/install.ps1 | iex
+```
+
+Installs the latest release to `~/.local/bin` (`/usr/local/bin` as root), or to
+`%LOCALAPPDATA%\Programs\hterm` on Windows. Run it again to update.
+Set the environment variable `HTERM_VERSION` (such as `4.3`) for a specific release,
+or `HTERM_INSTALL_DIR` for another folder.
+
+On Windows 10 1809 or later, some things work differently:
+- The explorer starts in the shell's first folder and doesn't follow `cd`.
+- Local echo stays off, because Windows doesn't tell hterm when a password is being typed.
+- The API writes `C:\Users\me` as `/C:/Users/me`, and `/` lists the drives. Network paths (`\\server\share`) are refused.
+- Search needs [ripgrep](https://github.com/BurntSushi/ripgrep), and the MCP `bash` tool needs a `bash` in `PATH`.
+- `--uid`, `--gid` and `--interface` are not available.
 
 #### **From source**
 ```bash
@@ -286,7 +304,7 @@ docker run -p 8080:8080 \
 | `GET` | `/api/files/download` | Download a file, or a directory or `?paths=[…]` selection as a zip archive |
 | `PUT` | `/api/files/upload` | Stream a request body to a file, max 4 GiB (`?overwrite=true` to replace) |
 | `PATCH` / `DELETE` | `/api/files/{path}` | Rename, move (409 if the destination exists, unless `overwrite`), or delete |
-| `GET` | `/api/files/watch` | Open an SSE filesystem-change stream (Linux inotify) |
+| `GET` | `/api/files/watch` | Open an SSE filesystem-change stream |
 | `POST` | `/api/files/watch?sessionId={uuid}` | Replace a watch session's directories |
 | `POST` | `/api/lsp/completion` | Request language-server completions |
 | `POST` | `/api/lsp/hover` | Request language-server hover information |
@@ -308,7 +326,7 @@ is terminal output. A client that never sends `0x0a` (output acknowledgement) ge
 
 The filesystem watch stream first emits an `endpoint` event with the
 session-specific POST URL; later `change` events carry `{"dirs":["/absolute/path"]}`.
-Watches are non-recursive, require Linux inotify, and are capped at 512 active
+Watches are non-recursive and are capped at 512 active
 directories per session and 32 sessions total.
 
 ### 💡 **Quick Examples**
@@ -453,7 +471,7 @@ OPTIONS:
     -i, --interface <PATH>         Unix socket path (Linux/macOS)
 
     # Shell
-    --shell <PATH>                 Shell executable [default: $SHELL]
+    --shell <PATH>                 Shell executable [default: $SHELL, or PowerShell on Windows]
     -w, --cwd <PATH>               Working directory
     -T, --terminal-type <TYPE>     TERM variable [default: xterm-256color]
 

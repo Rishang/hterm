@@ -627,7 +627,7 @@ async fn send(msg: Message, tx: &mpsc::Sender<Message>, session: &PtySession, in
 /// unchanging cwd never puts a frame on the wire, and an idle terminal (no
 /// output, no flush) does no work at all.
 fn cwd_frame(session: &PtySession, last: &mut String) -> Option<Message> {
-    let cwd = session.cwd()?;
+    let cwd = crate::paths::to_wire(&session.cwd()?);
     if cwd == *last {
         return None;
     }
@@ -738,6 +738,7 @@ mod tests {
     /// A paste into a program that echoes it (`cat`) once hung the session
     /// for good from 16 KiB: an awaited PTY write stopped PTY reads, so `cat`
     /// blocked on output and stopped reading input.
+    #[cfg(unix)]
     #[tokio::test]
     async fn big_paste_into_an_echoing_program_does_not_hang() {
         let session = PtySession::spawn("/bin/cat", &[], "", "xterm", None, None).unwrap();
@@ -764,6 +765,7 @@ mod tests {
 
     /// A status frame waiting on a full outbound queue (slow client) must not
     /// hold keystrokes back from the shell: Ctrl+C has to get through.
+    #[cfg(unix)]
     #[tokio::test]
     async fn status_frames_keep_taking_input_while_the_queue_is_full() {
         let session = PtySession::spawn("/bin/cat", &[], "", "xterm", None, None).unwrap();
@@ -780,6 +782,7 @@ mod tests {
     /// While a program doesn't read its input, the browser still hears from
     /// the server (or it would offer to reconnect), and the acknowledgement
     /// doesn't claim the stuck paste reached the shell.
+    #[cfg(unix)]
     #[tokio::test]
     async fn backed_up_input_keeps_acking_without_counting_unwritten_frames() {
         let session = PtySession::spawn("/bin/sleep", &["60".into()], "", "xterm", None, None).unwrap();
@@ -804,6 +807,7 @@ mod tests {
         assert!(acks.iter().all(|&seq| seq == 0), "the paste isn't written yet: {acks:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_zero_ping_interval_turns_pings_off() {
         let session = PtySession::spawn("/bin/sleep", &["60".into()], "", "xterm", None, None).unwrap();
@@ -825,6 +829,7 @@ mod tests {
     /// Ctrl+C typed behind a paste into a slow reader waits only for what the
     /// kernel already holds (~64 KiB), not for the rest of the paste: 10k
     /// lines at a few ms each would take most of a minute.
+    #[cfg(unix)]
     #[tokio::test]
     async fn ctrl_c_interrupts_a_slow_reader_behind_a_paste() {
         let slow_reader = vec!["-c".into(), "while read l; do sleep 0.001; done".into()];
@@ -860,6 +865,7 @@ mod tests {
 
     /// A tunnel takes all output at once, so only the browser's count of what
     /// it drew keeps the output ahead of a keystroke's echo short.
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_waits_for_the_browser_to_draw_it() {
         let session = PtySession::spawn("/bin/sh", &["-c".into(), "yes".into()], "", "xterm", None, None).unwrap();

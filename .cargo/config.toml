@@ -1,0 +1,3 @@
+# Link the C runtime into hterm.exe, so that it runs without the Visual C++ redistributable.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

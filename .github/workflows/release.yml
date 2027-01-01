@@ -3,6 +3,9 @@ name: Release
 on:
   release:
     types: [published]
+  # Builds and tests every platform, and uploads nothing.
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -10,13 +13,30 @@ permissions:
 jobs:
   build-and-upload:
     name: Build and Upload (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
+        # Linux builds in cross containers, whose old glibc runs on more systems.
+        # macOS and Windows build on a machine of their own kind.
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            ext: .exe
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            ext: .exe
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout code
@@ -43,16 +63,26 @@ jobs:
           components: rustfmt
 
       - name: Install cross
+        if: matrix.cross
         uses: taiki-e/install-action@cross
 
       - name: Build binary
-        run: task build CARGO=cross -- --target ${{ matrix.target }}
+        run: task build CARGO=${{ matrix.cross && 'cross' || 'cargo' }} -- --target ${{ matrix.target }}
 
       - name: Prepare binary for upload
-        run: |
-          mv target/${{ matrix.target }}/release/hterm hterm-${{ matrix.target }}
+        run: mv target/${{ matrix.target }}/release/hterm${{ matrix.ext }} hterm-${{ matrix.target }}${{ matrix.ext }}
+
+      # The arm64 Linux binary can't run on the x86_64 machine that builds it.
+      - name: Check that the binary runs
+        if: matrix.target != 'aarch64-unknown-linux-gnu'
+        run: ./hterm-${{ matrix.target }}${{ matrix.ext }} --version
+
+      - name: Test
+        if: github.event_name != 'release' && matrix.target != 'aarch64-unknown-linux-gnu'
+        run: cargo test
 
       - name: Upload release asset
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v3
         with:
-          files: hterm-${{ matrix.target }}
+          files: hterm-${{ matrix.target }}${{ matrix.ext }}

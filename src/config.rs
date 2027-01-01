@@ -152,7 +152,18 @@ fn default_port()          -> u16    { 7681 }
 #[rustfmt::skip]
 fn default_host()          -> String { "127.0.0.1".into() }
 #[rustfmt::skip]
+#[cfg(not(windows))]
 fn default_shell()         -> String { std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into()) }
+/// Windows PowerShell, which every Windows has, or else cmd. `SHELL` is not
+/// used: Git Bash sets it to a path that only works inside Git Bash.
+#[cfg(windows)]
+fn default_shell() -> String {
+    let powershell = std::env::var("SystemRoot")
+        .map(|root| format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .ok()
+        .filter(|path| std::path::Path::new(path).exists());
+    powershell.or_else(|| std::env::var("COMSPEC").ok()).unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into())
+}
 #[rustfmt::skip]
 fn default_terminal_type() -> String { "xterm-256color".into() }
 #[rustfmt::skip]

@@ -1,12 +1,12 @@
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
 
 use crate::config::AppConfig;
+use crate::paths::{file_uri, safe_path};
 use crate::ws::AppState;
 
 /// Combined stdout + stderr bytes captured from command tools.
@@ -253,6 +253,22 @@ pub(crate) struct CommandCapture {
     pub(crate) timed_out: bool,
 }
 
+/// Drops to the configured uid and gid, as the terminal's shell does. Windows
+/// has neither, and hterm refuses to start there when they are set.
+pub(crate) fn run_as_configured_user(cmd: &mut tokio::process::Command, cfg: &AppConfig) {
+    #[cfg(unix)]
+    {
+        if let Some(uid) = cfg.uid {
+            cmd.uid(uid);
+        }
+        if let Some(gid) = cfg.gid {
+            cmd.gid(gid);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (cmd, cfg);
+}
+
 /// Spawn `cmd` with stdout/stderr piped, enforce `timeout_secs`, and capture
 /// combined-capped output. Returns `Err` only when the process cannot be
 /// spawned; a timeout yields `Ok` with `timed_out = true` (child is killed).
@@ -343,20 +359,14 @@ async fn bash_tool(args: &Value, cfg: &AppConfig) -> Result<Value, String> {
         cmd.current_dir(&cwd);
     }
 
-    #[cfg(unix)]
-    if let Some(uid) = cfg.uid {
-        cmd.uid(uid);
-    }
-    #[cfg(unix)]
-    if let Some(gid) = cfg.gid {
-        cmd.gid(gid);
-    }
+    run_as_configured_user(&mut cmd, cfg);
 
     run_command(cmd, "bash", timeout_secs).await
 }
 
 async fn read_file_tool(args: &Value) -> Result<Value, String> {
-    let path = extract_string(args, "path")?;
+    // Relative paths are allowed, but on Windows that would let network paths in too.
+    let path = if cfg!(windows) { extract_path(args, "path") } else { extract_string(args, "path") }?;
 
     match read_file_content(&path).await {
         Ok(FileRead::Text { content, .. }) => Ok(tool_success(content)),
@@ -587,12 +597,6 @@ pub(crate) fn percent_encode(bytes: &[u8], keep: &[u8]) -> String {
     out
 }
 
-/// `file://` URI with every byte outside RFC 3986 unreserved characters (and `/`) percent-encoded.
-fn file_uri(path: &std::path::Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    format!("file://{}", percent_encode(path.as_os_str().as_bytes(), b"/"))
-}
-
 /// In-memory `Write` sink that fails once `cap` bytes would be exceeded, so an
 /// oversized directory stops zipping instead of growing without bound.
 struct CappedWriter {
@@ -696,11 +700,22 @@ fn zip_file_into<W: std::io::Write>(
     };
     // `set_auto_large_file` only fixes up the data descriptor; the writer
     // still aborts a >4 GiB entry unless it is flagged before writing.
-    let options =
-        zip_options(meta).unix_permissions(meta.permissions().mode()).large_file(meta.len() >= u64::from(u32::MAX));
+    let options = zip_options(meta).unix_permissions(unix_mode(meta)).large_file(meta.len() >= u64::from(u32::MAX));
     zip.start_file(name, options).map_err(std::io::Error::other)?;
     std::io::copy(&mut file, zip)?;
     Ok(())
+}
+
+/// The Unix mode bits. Windows has only a read-only flag, shown as their nearest equivalent.
+fn unix_mode(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+    #[cfg(not(unix))]
+    match (meta.is_dir(), meta.permissions().readonly()) {
+        (true, _) => 0o755,
+        (false, false) => 0o644,
+        (false, true) => 0o444,
+    }
 }
 
 fn zip_options(meta: &std::fs::Metadata) -> zip::write::SimpleFileOptions {
@@ -741,7 +756,7 @@ async fn format_file_metadata(path: &str, meta: &std::fs::Metadata) -> String {
         "other"
     };
 
-    let permissions = format!("{:o}", meta.permissions().mode() & 0o777);
+    let permissions = format!("{:o}", unix_mode(meta) & 0o777);
 
     let modified = meta
         .modified()
@@ -813,32 +828,6 @@ fn extract_path(args: &Value, key: &str) -> Result<String, String> {
     safe_path(&raw)
         .map(|p| p.to_string_lossy().into_owned())
         .ok_or_else(|| format!("'{}' must be an absolute path, got '{}'", key, raw))
-}
-
-/// Normalizes an absolute path lexically: `..` and `.` are resolved without
-/// touching the filesystem. Relative paths are rejected.
-pub(crate) fn safe_path(p: &str) -> Option<std::path::PathBuf> {
-    use std::path::{Component, Path, PathBuf};
-    let p = Path::new(p);
-    if !p.is_absolute() {
-        return None;
-    }
-    let clean = p.components().fold(PathBuf::new(), |mut acc, c| match c {
-        Component::ParentDir => {
-            acc.pop();
-            acc
-        }
-        Component::Normal(n) => {
-            acc.push(n);
-            acc
-        }
-        Component::RootDir => {
-            acc.push("/");
-            acc
-        }
-        _ => acc,
-    });
-    Some(clean)
 }
 
 fn tool_success(msg: String) -> Value {
@@ -945,6 +934,7 @@ mod archive_tests {
         std::fs::create_dir_all(root.join("proj/sub")).unwrap();
         std::fs::write(root.join("proj/a.txt"), b"hello").unwrap();
         std::fs::write(root.join("proj/sub/b.txt"), b"world").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("proj"), root.join("proj/sub/loop")).unwrap();
 
         let mut out = Vec::new();
@@ -1046,16 +1036,19 @@ mod archive_tests {
         assert!(upload_file_tool(&args, &cfg).await.unwrap_err().contains("absolute"));
         assert!(write_file_tool(&args, &cfg).await.unwrap_err().contains("absolute"));
         assert!(download_file_tool(&args).await.unwrap_err().contains("absolute"));
+        #[cfg(unix)]
         assert_eq!(safe_path("/a/./b/../c").unwrap(), std::path::Path::new("/a/c"));
     }
 
     #[tokio::test]
     async fn failed_overwrite_keeps_the_original_file() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("hterm-up-{}", uuid::Uuid::new_v4()));
         let path = root.join("script.sh");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&path, "original").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let chunk = |b: &'static [u8]| Ok::<_, std::io::Error>(bytes::Bytes::from_static(b));
 
@@ -1072,6 +1065,7 @@ mod archive_tests {
         // A successful overwrite replaces the content and keeps the mode.
         write_upload(&path, true, 1024, futures::stream::iter([chunk(b"new")])).await.unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
         std::fs::remove_dir_all(root).unwrap();
     }
