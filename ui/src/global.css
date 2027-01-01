@@ -1072,6 +1072,11 @@ html, body {
   width: 2px;
   background: var(--accent-cursor);
 }
+/* A program that draws its own cursor draws a reversed cell. */
+.term-echo .term-echo-cursor.drawn {
+  width: var(--cell);
+  background: var(--text-primary);
+}
 
 .fm-modal-backdrop {
   position: fixed; inset: 0; z-index: 300;

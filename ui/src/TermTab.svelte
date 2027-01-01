@@ -21,11 +21,15 @@
   /** @type {{ active: boolean, searchActive?: boolean, layoutKey?: string, localEcho?: import("./localEcho.js").LocalEchoMode, oncwd?: (cwd: string) => void }} */
   let { active, searchActive = active, layoutKey = "", localEcho: localEchoMode = DEFAULT_LOCAL_ECHO, oncwd } = $props();
 
-  const MSG_INPUT = 0, MSG_OUTPUT = 1, MSG_RESIZE = 2, MSG_ERROR = 3, MSG_CWD = 4, MSG_ECHO_ACK = 5;
+  const MSG_INPUT = 0, MSG_OUTPUT = 1, MSG_RESIZE = 2, MSG_ERROR = 3, MSG_CWD = 4, MSG_ECHO_ACK = 5, MSG_OUTPUT_ACK = 10;
   const RECONNECT_DELAY_MS = 1000;
   const MAX_RECONNECT_DELAY_MS = 15000;
   const PTY_RESIZE_INTERVAL_MS = 80;
   const REFIT_RETRY_MS = 50;
+  /** How often the server is told what was drawn. It stops reading the shell
+   * with 128 KiB (`OUTPUT_WINDOW`) outstanding, so that output can't pile up in
+   * a tunnel ahead of a keystroke's echo. */
+  const OUTPUT_ACK_BYTES = 32 * 1024;
   const INTERACTIVE_OUTPUT_BYTES = 8 * 1024;
   const MAX_MERGED_OUTPUT_BYTES = 256 * 1024;
   const MAX_PENDING_OUTPUT_BYTES = 512 * 1024;
@@ -83,6 +87,8 @@
   /** @type {Uint8Array[]} */
   let pendingOutput = [];
   let pendingOutputBytes = 0;
+  /** Output bytes of this connection written to the terminal, and as last reported. */
+  let drawnBytes = 0, reportedBytes = 0;
   /** When the oldest queued output chunk arrived. */
   let pendingSince = 0;
   /** Whether a socket has opened before, so the next open is a reconnect. */
@@ -691,7 +697,28 @@
 
   function scheduleFlush() {
     if (rafs.flush !== null) return;
-    rafs.flush = requestAnimationFrame(flushOutput);
+    rafs.flush = requestAnimationFrame(() => {
+      flushOutput();
+      // Otherwise it would be drawn a frame later.
+      if (!disposed) term?.renderNow();
+    });
+  }
+
+  function flushNow() {
+    cancelRaf("flush");
+    flushOutput();
+  }
+
+  function outputDrawn(bytes) {
+    drawnBytes += bytes;
+    if (drawnBytes - reportedBytes >= OUTPUT_ACK_BYTES) reportDrawn();
+  }
+
+  function reportDrawn() {
+    reportedBytes = drawnBytes;
+    const count = new Uint8Array(4);
+    new DataView(count.buffer).setUint32(0, drawnBytes); // wraps, as the server's does
+    sendBinary(MSG_OUTPUT_ACK, count);
   }
 
   $effect(() => {
@@ -712,15 +739,16 @@
     scheduleEchoRender();
   }
 
-  /** After the predictions changed: redraw the overlay, and arm a timer so the
-   * oldest guess is dropped if its echo never comes. */
+  /** After the predictions changed: redraw the overlay, and look again when the
+   * oldest guess has waited long. */
   function refreshEchoOverlay() {
     scheduleEchoRender();
-    const expiry = echoPredictor?.nextExpiry();
-    if (expiry == null) { clearTimer("echoTimeout"); return; }
+    const next = echoPredictor?.nextCheck();
+    if (next == null) { clearTimer("echoTimeout"); return; }
     setTimer("echoTimeout", () => {
-      if (echoPredictor?.validate()) refreshEchoOverlay();
-    }, Math.max(0, expiry - performance.now()) + 5);
+      echoPredictor?.check();
+      refreshEchoOverlay();
+    }, Math.max(0, next - performance.now()) + 5);
   }
 
   /** In a frame callback, so the overlay changes in the same paint as Ghostty's
@@ -745,13 +773,13 @@
       top: canvasRect.top - hostRect.top + row * metrics.height,
     });
     echoView = {
-      height: metrics.height,
+      width: metrics.width, height: metrics.height,
       font: `${term.options.fontSize}px ${term.options.fontFamily}`,
       cells: layout.cells.map((cell) => ({
         ...cell, ...cellOrigin(cell.col, cell.row), cellWidth: cell.width * metrics.width,
         color: cell.fg ?? "var(--text-primary)",
       })),
-      cursor: cellOrigin(layout.cursor.col, layout.cursor.row),
+      cursor: { ...cellOrigin(layout.cursor.col, layout.cursor.row), drawn: layout.cursor.drawn },
     };
   }
 
@@ -777,6 +805,7 @@
     const chunks = pendingOutput, total = pendingOutputBytes, receivedAt = pendingSince;
     if (!chunks.length || !term) return;
     pendingOutput = []; pendingOutputBytes = 0;
+    outputDrawn(total);
     // Merging avoids per-chunk write overhead, but a huge backlog is cheaper written straight through.
     if (chunks.length === 1) { writeOutput(chunks[0], receivedAt); return; }
     if (total > MAX_MERGED_OUTPUT_BYTES) { for (const c of chunks) writeOutput(c, receivedAt); return; }
@@ -800,6 +829,8 @@
       lastMotion = "";
       // The server numbers input frames per connection.
       startEcho();
+      drawnBytes = 0;
+      reportDrawn(); // asks the server to pace output from the start
       if (hadSession) writeOutput(`${MODE_RESET}\r\n\x1b[2m[reconnected: new shell]\x1b[0m\r\n`);
       hadSession = true;
       if (doFit()) sendResize(term.cols, term.rows);
@@ -814,20 +845,20 @@
         // Small idle writes go straight through to keep keystroke echo snappy.
         if (rafs.flush === null && pendingOutputBytes === 0 && output.length <= INTERACTIVE_OUTPUT_BYTES) {
           writeOutput(output);
+          outputDrawn(output.length);
           return;
         }
         if (!pendingOutput.length) pendingSince = performance.now();
         pendingOutput.push(output);
         pendingOutputBytes += output.length;
-        if (pendingOutputBytes >= MAX_PENDING_OUTPUT_BYTES) {
-          cancelRaf("flush");
-          flushOutput();
-        } else scheduleFlush();
+        // A hidden page gets no animation frames.
+        if (pendingOutputBytes >= MAX_PENDING_OUTPUT_BYTES || document.hidden) flushNow();
+        else scheduleFlush();
       } else if (data[0] === MSG_ERROR) {
         writeOutput(`\r\n\x1b[31m[Error: ${decoder.decode(data.subarray(1))}]\x1b[0m\r\n`);
       } else if (data[0] === MSG_ECHO_ACK && data.length >= 6) {
         // Acknowledges input whose output came first: write any still queued.
-        if (pendingOutput.length) { cancelRaf("flush"); flushOutput(); }
+        if (pendingOutput.length) flushNow();
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         if (echoPredictor?.onAck(view.getUint32(1), data[5] === 1)) refreshEchoOverlay();
       } else if (data[0] === MSG_CWD) {
@@ -955,6 +986,7 @@
         const sync = () => { clipboard[key] = status.state === "granted"; };
         sync();
         status.onchange = sync;
+        cleanups.push(() => { status.onchange = null; });
       }).catch(() => {});
     }
   }
@@ -979,6 +1011,7 @@
       if (signal.aborted || disposed) { term.dispose(); return; }
 
       on(window, "resize", scheduleFit);
+      on(document, "visibilitychange", () => { if (document.hidden) flushNow(); });
       if (window.visualViewport) on(window.visualViewport, "resize", scheduleFit);
       const resizeObserver = new ResizeObserver(scheduleFit);
       resizeObserver.observe(container);
@@ -1037,10 +1070,10 @@
     <div class="term-echo" style:font={echoView.font} aria-hidden="true">
       {#each echoView.cells as cell, i (i)}
         <span class:guess={cell.guess} style:left="{cell.left}px" style:top="{cell.top}px" style:width="{cell.cellWidth}px"
-          style:height="{echoView.height}px" style:line-height="{echoView.height}px" style:--echo-fg={cell.color}
+          style:height="{echoView.height}px" style:line-height="{echoView.height}px" style:--echo-fg={cell.color} style:background={cell.bg}
           style:font-weight={cell.bold ? "bold" : null}>{cell.ch}</span>
       {/each}
-      <span class="term-echo-cursor" style:left="{echoView.cursor.left}px" style:top="{echoView.cursor.top}px"
+      <span class="term-echo-cursor" class:drawn={echoView.cursor.drawn} style:--cell="{echoView.width}px" style:left="{echoView.cursor.left}px" style:top="{echoView.cursor.top}px"
         style:height="{echoView.height}px"></span>
     </div>
   {/if}

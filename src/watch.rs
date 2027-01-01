@@ -55,8 +55,9 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Directory-level mutations the explorer tree can actually render.
 ///
-/// `IN_MODIFY` is deliberately excluded: it fires repeatedly while a file is
-/// being written, whereas `IN_CLOSE_WRITE` fires once when the writer is done.
+/// The tree shows names and types only, so writes and attribute changes
+/// (`IN_MODIFY`, `IN_CLOSE_WRITE`, `IN_ATTRIB`) are left out: a log or a build
+/// would otherwise make the browser list the directory again several times a second.
 /// `IN_ONLYDIR` makes a watch on a non-directory an error instead of a surprise.
 const WATCH_FLAGS: AddWatchFlags = AddWatchFlags::IN_CREATE
     .union(AddWatchFlags::IN_DELETE)
@@ -64,8 +65,6 @@ const WATCH_FLAGS: AddWatchFlags = AddWatchFlags::IN_CREATE
     .union(AddWatchFlags::IN_MOVED_TO)
     .union(AddWatchFlags::IN_DELETE_SELF)
     .union(AddWatchFlags::IN_MOVE_SELF)
-    .union(AddWatchFlags::IN_CLOSE_WRITE)
-    .union(AddWatchFlags::IN_ATTRIB)
     .union(AddWatchFlags::IN_ONLYDIR);
 
 /// Filenames whose churn would wake the UI without changing what it shows.

@@ -1,5 +1,5 @@
-import { K as c, a as A, M as E, b as z, C as x, c as D, E as T, T as G, G as q } from "./terminal-core-73417537.js";
-import { D as wt, d as bt, e as vt } from "./terminal-core-73417537.js";
+import { K as c, a as _, M as E, b as W, C as T, c as D, E as x, T as G, G as q } from "./terminal-core-4524633f.js";
+import { D as wt, d as bt, e as vt } from "./terminal-core-4524633f.js";
 const $ = {
   // Letters
   KeyA: c.A,
@@ -135,7 +135,7 @@ const $ = {
    * @param mouseConfig - Optional mouse tracking configuration
    */
   constructor(t, i, e, s, r, n, o, a, l, h) {
-    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.beforeInputListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.mousedownListener = null, this.mouseupListener = null, this.mousemoveListener = null, this.wheelListener = null, this.isComposing = !1, this.compositionJustEnded = !1, this.pendingKeyAfterComposition = null, this.isDisposed = !1, this.mouseButtonsPressed = 0, this.lastKeyDownData = null, this.lastKeyDownTime = 0, this.lastPasteData = null, this.lastPasteTime = 0, this.lastPasteSource = null, this.lastCompositionData = null, this.lastCompositionTime = 0, this.lastBeforeInputData = null, this.lastBeforeInputTime = 0, this.syncedEncoderOptions = /* @__PURE__ */ new Map(), this.decoder = new TextDecoder(), this.encoder = t.createKeyEncoder(), this.encoder.setOption(A.ALT_ESC_PREFIX, !0), this.container = i, this.inputElement = l, this.onDataCallback = e, this.onBellCallback = s, this.onKeyCallback = r, this.customKeyEventHandler = n, this.getModeCallback = o, this.onCopyCallback = a, this.mouseConfig = h, this.attach();
+    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.beforeInputListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.mousedownListener = null, this.mouseupListener = null, this.mousemoveListener = null, this.wheelListener = null, this.isComposing = !1, this.compositionJustEnded = !1, this.pendingKeyAfterComposition = null, this.isDisposed = !1, this.mouseButtonsPressed = 0, this.lastKeyDownData = null, this.lastKeyDownTime = 0, this.lastPasteData = null, this.lastPasteTime = 0, this.lastPasteSource = null, this.lastCompositionData = null, this.lastCompositionTime = 0, this.lastBeforeInputData = null, this.lastBeforeInputTime = 0, this.syncedEncoderOptions = /* @__PURE__ */ new Map(), this.decoder = new TextDecoder(), this.encoder = t.createKeyEncoder(), this.encoder.setOption(_.ALT_ESC_PREFIX, !0), this.container = i, this.inputElement = l, this.onDataCallback = e, this.onBellCallback = s, this.onKeyCallback = r, this.customKeyEventHandler = n, this.getModeCallback = o, this.onCopyCallback = a, this.mouseConfig = h, this.attach();
   }
   /**
    * Set custom key event handler (for runtime updates)
@@ -210,11 +210,11 @@ const $ = {
       const n = t.key.codePointAt(0), o = n !== void 0 && n > 65535 ? 2 : 1;
       t.key.length === o && (t.altKey && n !== void 0 && n > 127 ? t.code.startsWith("Key") && t.code.length === 4 && (s = t.code[3].toLowerCase()) : s = t.key);
     }
-    this.getModeCallback && (this.syncEncoderOption(A.CURSOR_KEY_APPLICATION, this.getModeCallback(1)), this.syncEncoderOption(A.KEYPAD_KEY_APPLICATION, this.getModeCallback(66))), t.preventDefault(), t.stopPropagation();
+    this.getModeCallback && (this.syncEncoderOption(_.CURSOR_KEY_APPLICATION, this.getModeCallback(1)), this.syncEncoderOption(_.KEYPAD_KEY_APPLICATION, this.getModeCallback(66))), t.preventDefault(), t.stopPropagation();
     let r;
     try {
       const n = this.encoder.encode({
-        action: z.PRESS,
+        action: W.PRESS,
         key: i,
         mods: e,
         utf8: s
@@ -1139,7 +1139,7 @@ const Z = [
   119363,
   119364
 ], tt = new Map(Z.map((y, t) => [y, t]));
-function H(y) {
+function A(y) {
   return tt.get(y) ?? -1;
 }
 const et = 1109742, k = {
@@ -1173,7 +1173,7 @@ function Y(y, t) {
 }
 class it {
   constructor(t, i = {}) {
-    this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.onRequestRender = null, this.lastViewportY = 0, this.currentBuffer = null, this.kittyImageCache = /* @__PURE__ */ new Map(), this.kittyVirtualPlacements = /* @__PURE__ */ new Map(), this.currentDirectPlacements = [], this.lastKittyDirectSigs = /* @__PURE__ */ new Map(), this.kittyDamagedRows = /* @__PURE__ */ new Set(), this.currentRenderBuffer = null, this.currentKittyGraphics = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = t;
+    this.fontStrings = /* @__PURE__ */ new Map(), this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.onRequestRender = null, this.lastViewportY = 0, this.currentBuffer = null, this.kittyImageCache = /* @__PURE__ */ new Map(), this.kittyVirtualPlacements = /* @__PURE__ */ new Map(), this.currentDirectPlacements = [], this.lastKittyDirectSigs = /* @__PURE__ */ new Map(), this.kittyDamagedRows = /* @__PURE__ */ new Set(), this.currentRenderBuffer = null, this.currentKittyGraphics = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = t;
     const e = t.getContext("2d", { alpha: !0 });
     if (!e)
       throw new Error("Failed to get 2D rendering context");
@@ -1204,11 +1204,14 @@ class it {
    * Example: "Fira Code, monospace" -> '"Fira Code", monospace'
    */
   buildFontString(t = "") {
-    const i = this.fontFamily.split(",").map((e) => {
-      const s = e.trim();
-      return s.startsWith('"') || s.startsWith("'") || !s.includes(" ") ? s : `"${s}"`;
-    }).join(", ");
-    return `${t}${this.fontSize}px ${i}`;
+    const i = `${t}${this.fontSize}|${this.fontFamily}`, e = this.fontStrings.get(i);
+    if (e)
+      return e;
+    const s = this.fontFamily.split(",").map((n) => {
+      const o = n.trim();
+      return o.startsWith('"') || o.startsWith("'") || !o.includes(" ") ? o : `"${o}"`;
+    }).join(", "), r = `${t}${this.fontSize}px ${s}`;
+    return this.fontStrings.set(i, r), r;
   }
   measureFont() {
     const i = document.createElement("canvas").getContext("2d");
@@ -1252,7 +1255,7 @@ class it {
     const a = s ? s.getScrollbackLength() : 0;
     (b = t.needsFullRedraw) != null && b.call(t) && (i = !0), (this.canvas.width !== Math.round(o.cols * this.metrics.width * this.devicePixelRatio) || this.canvas.height !== Math.round(o.rows * this.metrics.height * this.devicePixelRatio)) && (this.resize(o.cols, o.rows), i = !0), e !== this.lastViewportY && (i = !0, this.lastViewportY = e);
     const h = n.x !== this.lastCursorPosition.x || n.y !== this.lastCursorPosition.y;
-    if (h || this.cursorBlink) {
+    if (h && this.cursorBlink && (this.stopCursorBlink(), this.startCursorBlink()), h || this.cursorBlink) {
       if (!i && !t.isRowDirty(n.y)) {
         const f = t.getLine(n.y);
         f && this.renderLine(f, n.y, o.cols);
@@ -1371,7 +1374,7 @@ class it {
       return;
     }
     let a = t.bg_r, l = t.bg_g, h = t.bg_b;
-    t.flags & x.INVERSE && (a = t.fg_r, l = t.fg_g, h = t.fg_b), (t.flags & x.INVERSE ? t.fgIsDefault : t.bgIsDefault) || (this.ctx.fillStyle = this.rgbToCSS(a, l, h), this.ctx.fillRect(s, r, n, this.metrics.height));
+    t.flags & T.INVERSE && (a = t.fg_r, l = t.fg_g, h = t.fg_b), (t.flags & T.INVERSE ? t.fgIsDefault : t.bgIsDefault) || (this.ctx.fillStyle = this.rgbToCSS(a, l, h), this.ctx.fillRect(s, r, n, this.metrics.height));
   }
   /**
    * Render a cell's text and decorations (Pass 2 of two-pass rendering)
@@ -1380,30 +1383,30 @@ class it {
   renderCellText(t, i, e, s) {
     var S;
     const r = i * this.metrics.width, n = e * this.metrics.height, o = this.metrics.width * t.width;
-    if (t.codepoint === et && this.renderPlaceholderCell(t, i, e) || t.flags & x.INVISIBLE)
+    if (t.codepoint === et && this.renderPlaceholderCell(t, i, e) || t.flags & T.INVISIBLE || (t.codepoint === 0 || t.codepoint === 32) && t.grapheme_len === 0 && !(t.flags & (T.UNDERLINE | T.STRIKETHROUGH)) && !t.hyperlink_id)
       return;
     const a = this.isInSelection(i, e);
     let l = "";
-    t.flags & x.ITALIC && (l += "italic "), t.flags & x.BOLD && (l += "bold "), this.ctx.font = this.buildFontString(l);
+    t.flags & T.ITALIC && (l += "italic "), t.flags & T.BOLD && (l += "bold "), this.ctx.font = this.buildFontString(l);
     let h = t.fg_r, u = t.fg_g, d = t.fg_b;
-    if (t.flags & x.INVERSE && (h = t.bg_r, u = t.bg_g, d = t.bg_b), s)
+    if (t.flags & T.INVERSE && (h = t.bg_r, u = t.bg_g, d = t.bg_b), s)
       this.ctx.fillStyle = s;
     else if (a)
       this.ctx.fillStyle = this.theme.selectionForeground;
     else {
-      const b = t.flags & x.INVERSE ? t.bgIsDefault : t.fgIsDefault;
+      const b = t.flags & T.INVERSE ? t.bgIsDefault : t.fgIsDefault;
       this.ctx.fillStyle = b ? this.theme.foreground : this.rgbToCSS(h, u, d);
     }
-    t.flags & x.FAINT && (this.ctx.globalAlpha = 0.5);
+    t.flags & T.FAINT && (this.ctx.globalAlpha = 0.5);
     const p = r, m = n + this.metrics.baseline;
     let g;
     t.grapheme_len > 0 && ((S = this.currentBuffer) != null && S.getGraphemeString) ? g = this.currentBuffer.getGraphemeString(e, i) : g = String.fromCodePoint(t.codepoint || 32);
     const w = t.codepoint || 32;
-    if (this.renderBlockChar(w, r, n, o) || this.renderPowerlineGlyph(w, r, n, o) || this.ctx.fillText(g, p, m), t.flags & x.FAINT && (this.ctx.globalAlpha = 1), t.flags & x.UNDERLINE) {
+    if (this.renderBlockChar(w, r, n, o) || this.renderPowerlineGlyph(w, r, n, o) || this.ctx.fillText(g, p, m), t.flags & T.FAINT && (this.ctx.globalAlpha = 1), t.flags & T.UNDERLINE) {
       const b = n + this.metrics.baseline + 2;
       this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, b), this.ctx.lineTo(r + o, b), this.ctx.stroke();
     }
-    if (t.flags & x.STRIKETHROUGH) {
+    if (t.flags & T.STRIKETHROUGH) {
       const b = n + this.metrics.height / 2;
       this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(r, b), this.ctx.lineTo(r + o, b), this.ctx.stroke();
     }
@@ -1699,13 +1702,13 @@ class it {
     const n = s.getGrapheme(e, i);
     if (!n || n.length < 3)
       return !1;
-    const o = H(n[1]), a = H(n[2]);
+    const o = A(n[1]), a = A(n[2]);
     if (o < 0 || a < 0)
       return !1;
     const l = t.fg_r << 16 | t.fg_g << 8 | t.fg_b;
     let h = l;
     if (n.length >= 4) {
-      const M = H(n[3]);
+      const M = A(n[3]);
       M >= 0 && (h = M << 24 | l);
     }
     const u = this.kittyVirtualPlacements.get(h);
@@ -1986,10 +1989,10 @@ class it {
     this.stopCursorBlink();
   }
 }
-const _ = class I {
+const H = class I {
   // ms between scroll steps
   constructor(t, i, e, s) {
-    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownX = 0, this.mouseDownY = 0, this.dragThresholdMet = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new T(), this.boundMouseUpHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = t, this.renderer = i, this.wasmTerm = e, this.textarea = s, this.attachEventListeners();
+    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownX = 0, this.mouseDownY = 0, this.dragThresholdMet = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new x(), this.boundMouseUpHandler = null, this.boundDocumentMouseDownHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = t, this.renderer = i, this.wasmTerm = e, this.textarea = s, this.attachEventListeners();
   }
   // pixels from edge to trigger scroll
   /**
@@ -2173,7 +2176,7 @@ const _ = class I {
    * Cleanup resources
    */
   dispose() {
-    this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
+    this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseDownHandler && (document.removeEventListener("mousedown", this.boundDocumentMouseDownHandler), this.boundDocumentMouseDownHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
   }
   // ==========================================================================
   // Private Methods
@@ -2225,9 +2228,9 @@ const _ = class I {
           this.selectionEnd = { col: a.col, absoluteRow: l }, this.requestRender();
         }
       }
-    }, document.addEventListener("mousemove", this.boundDocumentMouseMoveHandler), document.addEventListener("mousedown", (i) => {
+    }, document.addEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseDownHandler = (i) => {
       this.mouseDownTarget = i.target;
-    }), this.boundMouseUpHandler = (i) => {
+    }, document.addEventListener("mousedown", this.boundDocumentMouseDownHandler), this.boundMouseUpHandler = (i) => {
       if (this.isSelecting) {
         if (this.isSelecting = !1, this.stopAutoScroll(), !this.dragThresholdMet) {
           this.clearSelection();
@@ -2460,10 +2463,10 @@ const _ = class I {
   requestRender() {
   }
 };
-_.AUTO_SCROLL_EDGE_SIZE = 30;
-_.AUTO_SCROLL_SPEED = 3;
-_.AUTO_SCROLL_INTERVAL = 50;
-let st = _;
+H.AUTO_SCROLL_EDGE_SIZE = 30;
+H.AUTO_SCROLL_SPEED = 3;
+H.AUTO_SCROLL_INTERVAL = 50;
+let st = H;
 function N(y, t) {
   const i = String(y || "").trim();
   if (!i)
@@ -2500,19 +2503,19 @@ function rt(y, t, i) {
   };
   return Array.from({ length: t }, () => Array.from({ length: y }, () => ({ ...r })));
 }
-const V = class W extends G {
+const V = class z extends G {
   constructor(t = {}) {
     const i = t.ghostty ?? lt();
     super(i, t), this.unicode = {
       get activeVersion() {
         return "15.1";
       }
-    }, this.selectionChangeEmitter = new T(), this.keyEmitter = new T(), this.renderEmitter = new T(), this.mouseCursorChangeEmitter = new T(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.hidden = !1, this.fullRenderPending = !1, this.currentTheme = { ...k }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
+    }, this.selectionChangeEmitter = new x(), this.keyEmitter = new x(), this.renderEmitter = new x(), this.mouseCursorChangeEmitter = new x(), this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onRender = this.renderEmitter.event, this.onMouseCursorChange = this.mouseCursorChangeEmitter.event, this.isOpen = !1, this.writeQueue = [], this.awaitingEcho = !1, this.syncOutputStartTime = void 0, this.hidden = !1, this.fullRenderPending = !1, this.currentTheme = { ...k }, this.targetViewportY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.bootstrapCells = null, this.bootstrapDirty = !1, this.renderTick = () => {
       if (this.animationFrameId = void 0, this.isDisposed || !this.isOpen || this.hidden)
         return;
       if (this.wasmTerm.getMode(2026, !1)) {
         const r = performance.now();
-        if (this.syncOutputStartTime === void 0 && (this.syncOutputStartTime = r), r - this.syncOutputStartTime < W.SYNC_OUTPUT_TIMEOUT_MS) {
+        if (this.syncOutputStartTime === void 0 && (this.syncOutputStartTime = r), r - this.syncOutputStartTime < z.SYNC_OUTPUT_TIMEOUT_MS) {
           this.requestRender();
           return;
         }
@@ -2857,7 +2860,7 @@ const V = class W extends G {
 `) || t.includes(`\r
 `)) ? this.lineFeedEmitter.fire() : t instanceof Uint8Array && t.includes(10) && this.lineFeedEmitter.fire(), this.checkCursorMove(), i ? requestAnimationFrame(() => {
       i(), this.writeParsedEmitter.fire();
-    }) : this.writeParsedEmitter.fire(), this.awaitingEcho && this.renderer && this.wasmTerm && (this.awaitingEcho = !1, this.renderer.render(this.wasmTerm, !1, this.viewportY, this, this.scrollbarOpacity)), this.requestRender();
+    }) : this.writeParsedEmitter.fire(), this.awaitingEcho && !this.hidden && this.renderer && this.wasmTerm && !this.wasmTerm.getMode(2026, !1) && (this.awaitingEcho = !1, this.renderer.render(this.wasmTerm, !1, this.viewportY, this, this.scrollbarOpacity)), this.requestRender();
   }
   writeln(t, i) {
     if (typeof t == "string")
@@ -3058,6 +3061,13 @@ const V = class W extends G {
   requestRender() {
     this.animationFrameId === void 0 && (this.isDisposed || !this.isOpen || (this.animationFrameId = requestAnimationFrame(this.renderTick)));
   }
+  /**
+   * hterm: render what was written now. For callers already in an animation
+   * frame, where a requested render would only run in the next one.
+   */
+  renderNow() {
+    this.cancelRenderLoop(), this.renderTick();
+  }
   syncTextareaToCursor(t, i) {
     if (!this.textarea || !this.renderer)
       return;
@@ -3093,7 +3103,7 @@ const V = class W extends G {
   }
   cleanupComponents() {
     var t;
-    this.selectionManager && (this.selectionManager.dispose(), this.selectionManager = void 0), this.inputHandler && (this.inputHandler.dispose(), this.inputHandler = void 0), this.renderer && (this.renderer.dispose(), this.renderer = void 0), this.canvas && this.canvas.parentNode && (this.canvas.parentNode.removeChild(this.canvas), this.canvas = void 0), this.textarea && this.textarea.parentNode && (this.textarea.parentNode.removeChild(this.textarea), this.textarea = void 0), this.element && (this.element.removeEventListener("wheel", this.handleWheel), this.element.removeEventListener("mousedown", this.handleMouseDown, { capture: !0 }), this.element.removeEventListener("mousemove", this.handleMouseMove), this.element.removeEventListener("mouseleave", this.handleMouseLeave), this.element.removeEventListener("click", this.handleClick), this.element.removeAttribute("role"), this.element.removeAttribute("aria-label"), this.element.removeAttribute("aria-multiline")), this.isOpen && typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp), this.scrollbarHideTimeout && (window.clearTimeout(this.scrollbarHideTimeout), this.scrollbarHideTimeout = void 0), this.linkDetector && (this.linkDetector.dispose(), this.linkDetector = void 0), (t = this.visibilityObserver) == null || t.disconnect(), this.visibilityObserver = void 0, this.element = void 0, this.textarea = void 0;
+    this.selectionManager && (this.selectionManager.dispose(), this.selectionManager = void 0), this.inputHandler && (this.inputHandler.dispose(), this.inputHandler = void 0), this.renderer && (this.renderer.dispose(), this.renderer = void 0), this.canvas && this.canvas.parentNode && (this.canvas.parentNode.removeChild(this.canvas), this.canvas = void 0), this.textarea && this.textarea.parentNode && (this.textarea.parentNode.removeChild(this.textarea), this.textarea = void 0), this.element && (this.element.removeEventListener("wheel", this.handleWheel), this.element.removeEventListener("mousedown", this.handleMouseDown, { capture: !0 }), this.element.removeEventListener("mousemove", this.handleMouseMove), this.element.removeEventListener("mouseleave", this.handleMouseLeave), this.element.removeEventListener("click", this.handleClick), this.element.removeAttribute("role"), this.element.removeAttribute("aria-label"), this.element.removeAttribute("aria-multiline")), typeof document < "u" && document.removeEventListener("mouseup", this.handleMouseUp), this.scrollbarHideTimeout && (window.clearTimeout(this.scrollbarHideTimeout), this.scrollbarHideTimeout = void 0), this.linkDetector && (this.linkDetector.dispose(), this.linkDetector = void 0), (t = this.visibilityObserver) == null || t.disconnect(), this.visibilityObserver = void 0, this.element = void 0, this.textarea = void 0;
   }
   assertOpen() {
     if (this.isDisposed)
@@ -3295,7 +3305,7 @@ class dt {
 }
 class mt {
   constructor() {
-    this._pasteListener = null, this._emitter = new T(), this.onImagePaste = this._emitter.event;
+    this._pasteListener = null, this._emitter = new x(), this.onImagePaste = this._emitter.event;
   }
   /**
    * Activate the addon (called by Terminal.loadAddon)
@@ -3364,18 +3374,18 @@ For tests, pass a Ghostty instance directly:
 }
 export {
   it as CanvasRenderer,
-  x as CellFlags,
+  T as CellFlags,
   wt as DirtyState,
-  T as EventEmitter,
+  x as EventEmitter,
   dt as FitAddon,
   q as Ghostty,
   bt as GhosttyTerminal,
   mt as ImagePasteAddon,
   Q as InputHandler,
   c as Key,
-  z as KeyAction,
+  W as KeyAction,
   vt as KeyEncoder,
-  A as KeyEncoderOption,
+  _ as KeyEncoderOption,
   X as LinkDetector,
   E as Mods,
   J as OSC8LinkProvider,

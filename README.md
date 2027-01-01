@@ -302,8 +302,12 @@ WebSocket binary frames begin with a type byte: `0x00` input (client → server)
 u16 columns and rows), `0x04` shell working directory (server → client;
 UTF-8 absolute path), and `0x05` echo acknowledgement (server → client;
 big-endian u32 count of input frames the shell has had 50 ms to answer, then
-one byte, `1` while the program reading the terminal hides input). Treat `0x04`
-and `0x05` as control frames, not terminal output.
+one byte, `1` while the program reading the terminal hides input), and `0x0a`
+output acknowledgement (client → server; big-endian u32 count of `0x01` payload
+bytes drawn on this connection, wrapping). Treat `0x04` and `0x05` as control
+frames, not terminal output. A client that sends `0x0a` once, with 0 after
+connecting, gets at most about 128 KiB it hasn't acknowledged, so output can't pile up in a
+tunnel ahead of a keystroke's echo; one that never does isn't limited.
 
 #### **MCP Protocol** (`/mcp/*`)
 | Method | Endpoint | Description |

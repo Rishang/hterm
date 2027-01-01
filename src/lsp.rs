@@ -422,6 +422,16 @@ fn manager(state: &AppState) -> std::sync::MutexGuard<'_, LspManager> {
     state.lsp.lock().expect("LSP manager mutex poisoned")
 }
 
+/// Runs for the server's lifetime. Once the editor is closed, no request comes
+/// that would notice its language servers are idle.
+pub async fn reap_idle_sessions(state: Arc<AppState>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        ticker.tick().await;
+        manager(&state).reap_idle();
+    }
+}
+
 async fn session_for(
     state: &AppState,
     request: &CompletionRequest,
@@ -446,10 +456,10 @@ async fn session_for(
 }
 
 impl LspManager {
-    fn checkout(&mut self, key: &SessionKey) -> Result<SessionSlot, String> {
+    /// Stop language servers nobody used for a while: they are the heaviest
+    /// thing this process owns.
+    fn reap_idle(&mut self) {
         let now = Instant::now();
-        // Language servers are the heaviest thing this process owns, so reap idle
-        // ones on every checkout. `retain` keeps the common no-op case allocation free.
         self.sessions.retain(|_, entry| {
             let idle = now.duration_since(entry.last_used) >= SESSION_IDLE_TIMEOUT;
             if idle {
@@ -457,6 +467,11 @@ impl LspManager {
             }
             !idle
         });
+    }
+
+    fn checkout(&mut self, key: &SessionKey) -> Result<SessionSlot, String> {
+        self.reap_idle();
+        let now = Instant::now();
         if let Some(entry) = self.sessions.get_mut(key) {
             if entry.unavailable_until.is_some_and(|until| until > now) {
                 return Err("language server is temporarily unavailable".into());

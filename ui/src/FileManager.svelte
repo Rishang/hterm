@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { fileIcon } from "./fileIcon.js";
   import { placeContextMenu } from "./contextMenu.js";
@@ -54,9 +54,13 @@
 
   /** @param {TreeNode[]} fresh @param {TreeNode[]} old @returns {TreeNode[]} */
   function mergeTree(fresh, old) {
+    // Most refreshes find nothing new: the same array then redraws nothing.
+    const closed = (n) => n.is_dir && n.loaded && !n.open; // lists again when opened
+    if (fresh.length === old.length && fresh.every((n, i) => n.path === old[i].path && n.is_dir === old[i].is_dir && !closed(old[i]))) return old;
     const oldMap = new Map(old.map(n => [n.path, n]));
     return fresh.map(n => {
       const prev = oldMap.get(n.path);
+      if (prev && !n.is_dir && !prev.is_dir) return prev;
       if (prev?.is_dir && prev.open) return { ...n, open: true, loaded: prev.loaded, children: prev.children };
       return n;
     });
@@ -74,7 +78,12 @@
     return null;
   }
 
+  /** The root changed while the explorer was hidden: listed when it shows. */
+  let rootStale = $state(false);
+
   async function loadRoot(force = false) {
+    if (!untrack(() => visible)) { rootStale = true; return; }
+    rootStale = false;
     const requestedRoot = root;
     error = "";
     try {
@@ -103,6 +112,25 @@
     const results = await Promise.allSettled([...new Set(paths)].map(path => refreshDir(path, force)));
     const failed = results.find(result => result.status === "rejected");
     if (failed) error = String(failed.reason);
+  }
+
+  /** Directories reported as changed and not listed again yet. */
+  let changedDirs = [];
+  let refreshingChanged = false;
+
+  /** One listing at a time: a busy directory reports changes faster than a
+   * slow link can list it. */
+  async function refreshChanged(dirs) {
+    changedDirs.push(...dirs);
+    if (refreshingChanged) return;
+    refreshingChanged = true;
+    try {
+      while (changedDirs.length) {
+        const batch = changedDirs;
+        changedDirs = [];
+        await refreshDirs(batch, true);
+      }
+    } finally { refreshingChanged = false; }
   }
 
   /** @param {TreeNode} node */
@@ -621,7 +649,7 @@
   }
 
   function startWatching() {
-    if (!visible || watchSource) return;
+    if (!visible || document.hidden || watchSource) return;
     const source = new EventSource(`${basePath}/api/files/watch`);
     watchSource = source;
     source.addEventListener("endpoint", (e) => {
@@ -635,7 +663,7 @@
     source.addEventListener("change", (e) => {
       try {
         const { dirs } = JSON.parse(e.data);
-        if (Array.isArray(dirs) && dirs.length) void refreshDirs(dirs, true);
+        if (Array.isArray(dirs) && dirs.length) void refreshChanged(dirs);
       } catch { /* malformed payload — nothing to refresh */ }
     });
     source.addEventListener("error", () => { watchEndpoint = ""; });
@@ -655,6 +683,16 @@
 
   onDestroy(stopWatching);
 
+  /** A background tab gives up its stream: browsers allow six connections per
+   * server on HTTP/1.1, and with those taken nothing else loads. */
+  function onVisibilityChange() {
+    if (document.hidden) stopWatching();
+    else if (visible && initialized) {
+      startWatching();
+      void refreshChanged(visibleDirs());
+    }
+  }
+
   async function initializeRoot() {
     let initialRoot = savedRootPath();
     if (!initialRoot) {
@@ -673,6 +711,10 @@
   }
 
   $effect(() => {
+    if (visible && rootStale) void untrack(loadRoot);
+  });
+
+  $effect(() => {
     if (!visible || initialized) return;
     initialized = true;
     void initializeRoot();
@@ -682,7 +724,7 @@
 <!-- Any right-click dismisses the open menu, in the capture phase so it runs
      before handlers that stop the event (the terminal's own menu); a tree row
      then reopens the menu for itself. -->
-<svelte:document onclick={onDocClick} onkeydown={onDocKeydown} oncontextmenucapture={onDocClick} />
+<svelte:document onvisibilitychange={onVisibilityChange} onclick={onDocClick} onkeydown={onDocKeydown} oncontextmenucapture={onDocClick} />
 
 <div class="fm-sidebar">
   <!-- Header -->

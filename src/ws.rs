@@ -20,6 +20,7 @@ const MSG_RESIZE: u8 = 2; // client → server: terminal resize (cols u16 BE, ro
                           // 3 is reserved for the error frame the browser renders inline.
 const MSG_CWD: u8 = 4; // server → client: shell working directory (UTF-8 path)
 const MSG_ECHO_ACK: u8 = 5; // server → client: input frames answered (u32 BE), input hidden (u8)
+const MSG_OUTPUT_ACK: u8 = 10; // client → server: output bytes drawn so far (u32 BE, wrapping); 6 to 9 are taken
 
 // ── Tuning ────────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,14 @@ const WS_OUT_CAP: usize = 4;
 /// is sent ahead of the acknowledgement, so the browser's local echo knows the
 /// screen is up to date.
 const ECHO_WAIT: Duration = Duration::from_millis(50);
+
+/// Output the browser may have outstanding: sent, but not yet acknowledged as
+/// drawn. Behind a tunnel or reverse proxy the socket hterm writes to is a
+/// fast local one, so the proxy swallows megabytes and a keystroke's echo or
+/// Ctrl+C waits for all of it to cross the slow part. Counting what reached the
+/// screen is the only backpressure that spans the whole path. 128 KiB delays an
+/// echo by about 0.1 s at 10 Mbit/s and still allows over 1 MB/s at 100 ms.
+const OUTPUT_WINDOW: u32 = 128 * 1024;
 
 /// Inbound command channel depth. Keep this large enough that short paste/input
 /// bursts do not block the WebSocket reader while PTY output is busy.
@@ -154,11 +163,25 @@ struct Input {
     /// Frames not yet fully written, oldest first.
     frames: VecDeque<Bytes>,
     echo: EchoAck,
+    /// Output bytes the browser says it has drawn; `None` until a client first
+    /// reports it, and one that never does isn't limited.
+    drawn_rx: watch::Receiver<Option<u32>>,
+    /// Output bytes sent, wrapping like the browser's count.
+    sent: u32,
 }
 
 impl Input {
-    fn new(cmd_rx: mpsc::Receiver<Bytes>, resize_rx: watch::Receiver<(u16, u16)>) -> Self {
-        Self { cmd_rx, resize_rx, frames: VecDeque::new(), echo: EchoAck::default() }
+    fn new(
+        cmd_rx: mpsc::Receiver<Bytes>,
+        resize_rx: watch::Receiver<(u16, u16)>,
+        drawn_rx: watch::Receiver<Option<u32>>,
+    ) -> Self {
+        Self { cmd_rx, resize_rx, frames: VecDeque::new(), echo: EchoAck::default(), drawn_rx, sent: 0 }
+    }
+
+    /// Whether the browser keeps up, so more output may be read from the shell.
+    fn window_open(&self) -> bool {
+        self.drawn_rx.borrow().is_none_or(|drawn| self.sent.wrapping_sub(drawn) < OUTPUT_WINDOW)
     }
 
     /// Wait for the next input event and handle it: queue a frame, write
@@ -199,6 +222,8 @@ impl Input {
                 }
                 true
             },
+            // The caller checks `window_open` again.
+            Ok(()) = self.drawn_rx.changed() => true,
         }
     }
 
@@ -362,6 +387,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
     // Inbound: input frames and the latest terminal size, ws_reader → pty_main
     let (cmd_tx, cmd_rx) = mpsc::channel::<Bytes>(PTY_CMD_CAP);
     let (resize_tx, resize_rx) = watch::channel((0u16, 0u16));
+    let (drawn_tx, drawn_rx) = watch::channel(None);
 
     // ── Writer: owns ws_sink exclusively — zero lock contention ──────────────
     let writer = tokio::spawn(async move {
@@ -376,7 +402,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
 
     // ── PTY main: owns PtySession, coalesces output, handles cmds + pings ────
     let mut pty_main =
-        tokio::spawn(pty_main_loop(session, Input::new(cmd_rx, resize_rx), out_tx.clone(), ping_interval));
+        tokio::spawn(pty_main_loop(session, Input::new(cmd_rx, resize_rx, drawn_rx), out_tx.clone(), ping_interval));
 
     // ── WS reader: minimal work — parse frames, forward input and sizes ──────
     let mut ws_reader = tokio::spawn(async move {
@@ -396,6 +422,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, slot: ClientSlot
                             // Never blocks, and the newest size replaces any unapplied one.
                             resize_tx.send_replace((cols, rows));
                         }
+                    }
+                    MSG_OUTPUT_ACK if data.len() >= 5 => {
+                        drawn_tx.send_replace(Some(u32::from_be_bytes([data[1], data[2], data[3], data[4]])));
                     }
                     _ => {}
                 },
@@ -443,9 +472,10 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
     let mut coalesce = BytesMut::with_capacity(MAX_COALESCE_SIZE + 1);
     coalesce.extend_from_slice(&[MSG_OUTPUT]);
 
-    let mut ping_ticker = time::interval(ping_interval.max(Duration::from_secs(1))); // a zero period panics
-                                                                                     // Default `Burst` would fire every tick missed during heavy output back to
-                                                                                     // back, filling the small outbound queue with pings instead of output.
+    // A zero period panics.
+    let mut ping_ticker = time::interval(ping_interval.max(Duration::from_secs(1)));
+    // Default `Burst` would fire every tick missed during heavy output back to
+    // back, filling the small outbound queue with pings instead of output.
     ping_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     ping_ticker.tick().await; // discard the immediate first tick
     let mut busy_ticker = time::interval(BUSY_ACK_INTERVAL);
@@ -465,6 +495,7 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
         // Read before `input.serve` borrows `input` for the select.
         let ack_due = input.echo.due_at();
         let backed_up = !input.frames.is_empty();
+        let window_open = input.window_open();
         tokio::select! {
             biased;
 
@@ -472,7 +503,7 @@ async fn pty_main_loop(session: PtySession, mut input: Input, out_tx: mpsc::Send
             go = input.serve(&session) => if !go { break },
 
             // ── PTY → client (hot path) ───────────────────────────────────────
-            res = session.read(&mut buf) => match res {
+            res = session.read(&mut buf), if window_open => match res {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     coalesce.extend_from_slice(&buf[..n]);
@@ -568,6 +599,7 @@ async fn flush_coalesce(
         return false;
     }
     let payload = coalesce.split().freeze();
+    input.sent = input.sent.wrapping_add(payload.len() as u32 - 1);
     coalesce.reserve(MAX_COALESCE_SIZE + 1);
     coalesce.extend_from_slice(&[MSG_OUTPUT]);
     send(Message::Binary(payload), tx, session, input).await
@@ -824,7 +856,45 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(PTY_CMD_CAP);
         // The size sender is dropped: no resizes, and that branch is just disabled.
         let (_, resize_rx) = watch::channel((0, 0));
-        (cmd_tx, Input::new(cmd_rx, resize_rx))
+        let (_, drawn_rx) = watch::channel(None);
+        (cmd_tx, Input::new(cmd_rx, resize_rx, drawn_rx))
+    }
+
+    /// A tunnel takes all output at once, so only the browser's count of what
+    /// it drew keeps the output ahead of a keystroke's echo short.
+    #[tokio::test]
+    async fn output_waits_for_the_browser_to_draw_it() {
+        let session = PtySession::spawn("/bin/sh", &["-c".into(), "yes".into()], "", "xterm", None, None).unwrap();
+        let (cmd_tx, mut input) = test_input();
+        let (drawn_tx, drawn_rx) = watch::channel(Some(0));
+        input.drawn_rx = drawn_rx;
+        let (out_tx, mut out_rx) = mpsc::channel(WS_OUT_CAP);
+        let pty = tokio::spawn(pty_main_loop(session, input, out_tx, Duration::from_secs(60)));
+        let mut total = 0;
+        for round in 1..=2u32 {
+            // Until nothing more comes.
+            while let Ok(Some(msg)) = time::timeout(Duration::from_millis(300), out_rx.recv()).await {
+                if let Message::Binary(frame) = msg {
+                    total += if frame[0] == MSG_OUTPUT { frame.len() as u32 - 1 } else { 0 };
+                }
+            }
+            let limit = round * OUTPUT_WINDOW;
+            assert!((limit..limit + 2 * MAX_COALESCE_SIZE as u32).contains(&total), "round {round}: {total} bytes");
+            drawn_tx.send_replace(Some(OUTPUT_WINDOW));
+        }
+        // Input isn't held back by it.
+        cmd_tx.send(Bytes::from_static(b"\x03")).await.unwrap();
+        drawn_tx.send_replace(Some(total));
+        let ended = time::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = out_rx.recv().await {
+                if let Message::Binary(frame) = msg {
+                    total += if frame[0] == MSG_OUTPUT { frame.len() as u32 - 1 } else { 0 };
+                    drawn_tx.send_replace(Some(total));
+                }
+            }
+        });
+        assert!(ended.await.is_ok(), "Ctrl+C didn't reach the shell");
+        let _ = pty.await;
     }
 
     #[test]

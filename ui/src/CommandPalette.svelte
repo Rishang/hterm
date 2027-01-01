@@ -9,7 +9,7 @@
   let { open = $bindable(false), openFileByPath } = $props();
 
   /** Session cache of file paths (persists across opens). */
-  let allFiles = $state([]);
+  let allFiles = $state.raw([]);
   let loading = $state(false);
   let loadError = $state("");
   let query = $state("");
@@ -21,16 +21,21 @@
 
   const results = $derived(fuzzyFilter(allFiles, query.trim(), 50));
 
+  /** The running refresh. Closing the palette stops it, so a big project's list
+   * doesn't keep sharing the link with the terminal. @type {AbortController|null} */
+  let refreshing = null;
+
   async function refresh() {
+    const request = refreshing = new AbortController();
     // Only block the UI with "Indexing…" on the very first load; otherwise refresh silently.
     loading = allFiles.length === 0;
     loadError = "";
     try {
-      allFiles = await fetchFileList(basePath);
+      allFiles = await fetchFileList(basePath, request.signal);
     } catch (e) {
-      loadError = String(e instanceof Error ? e.message : e);
+      if (!request.signal.aborted) loadError = String(e instanceof Error ? e.message : e);
     } finally {
-      loading = false;
+      if (refreshing === request) loading = false;
     }
   }
 
@@ -49,6 +54,7 @@
       queueMicrotask(() => { inputEl?.focus(); inputEl?.select(); });
       refresh();
     });
+    return () => refreshing?.abort();
   });
 
   // Keep the selection in range as results change (guarded so it never writes an equal value).

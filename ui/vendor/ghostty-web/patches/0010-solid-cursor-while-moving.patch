@@ -1,0 +1,17 @@
+diff --git a/lib/renderer.ts b/lib/renderer.ts
+index 5ca951c..80e77fb 100644
+--- a/lib/renderer.ts
++++ b/lib/renderer.ts
+@@ -485,6 +485,12 @@ export class CanvasRenderer {
+     // Check if cursor position changed or if blinking (need to redraw cursor line)
+     const cursorMoved =
+       cursor.x !== this.lastCursorPosition.x || cursor.y !== this.lastCursorPosition.y;
++    // hterm: solid while typing. A free-running blink hid the cursor after
++    // about half of all keys, which reads as stutter.
++    if (cursorMoved && this.cursorBlink) {
++      this.stopCursorBlink();
++      this.startCursorBlink();
++    }
+     if (cursorMoved || this.cursorBlink) {
+       // Mark cursor lines as needing redraw
+       if (!forceAll && !buffer.isRowDirty(cursor.y)) {
